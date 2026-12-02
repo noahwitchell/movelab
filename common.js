@@ -3,6 +3,7 @@
 //   y: 0 = top of camera image, 1 = bottom.   x: 0..aspect (left..right as you see it on screen).
 // World landmarks (f.w) are MediaPipe's 3D estimate in meters, hip-centered, x mirrored, y down, z toward camera = negative.
 
+export const BUILD = 'build 3';
 const MP_VER = '0.10.14';
 const MP_URL = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VER}`;
 const MODEL_URL = (m) =>
@@ -42,29 +43,46 @@ export class PoseTracker {
   }
   async start() {
     const res = settings.res === 'hd' ? { w: 1280, h: 720 } : { w: 640, h: 480 };
-    this.onStatus('Starting camera…');
-    this.stream = await navigator.mediaDevices.getUserMedia({
+    const step = async (name, fn) => { this.stage = name; this.onStatus(name + '…'); try { return await fn(); } catch (e) { throw new Error(`${name} failed: ${e && e.message ? e.message : e}`); } };
+    this.stream = await step('Starting camera', () => navigator.mediaDevices.getUserMedia({
       audio: false,
       video: { facingMode: 'user', width: { ideal: res.w }, height: { ideal: res.h }, frameRate: { ideal: 30 } },
-    });
+    }));
     this.video.srcObject = this.stream;
     this.video.muted = true; this.video.playsInline = true;
-    await this.video.play();
+    await step('Playing camera video', () => this.video.play());
     const track = this.stream.getVideoTracks()[0];
     this.camSettings = track.getSettings ? track.getSettings() : {};
-    this.onStatus(`Loading body tracker (${settings.model})…`);
-    const { PoseLandmarker, FilesetResolver } = await import(`${MP_URL}/vision_bundle.mjs`);
-    const files = await FilesetResolver.forVisionTasks(`${MP_URL}/wasm`);
+    const { PoseLandmarker, FilesetResolver } = await step('Downloading body tracker library', () => import(`${MP_URL}/vision_bundle.mjs`));
+    const files = await step('Loading tracker engine (WebAssembly)', () => FilesetResolver.forVisionTasks(`${MP_URL}/wasm`));
     const opts = (delegate) => ({
       baseOptions: { modelAssetPath: MODEL_URL(settings.model), delegate },
       runningMode: 'VIDEO', numPoses: 1,
       minPoseDetectionConfidence: 0.5, minPosePresenceConfidence: 0.5, minTrackingConfidence: 0.5,
     });
-    try { this.landmarker = await PoseLandmarker.createFromOptions(files, opts('GPU')); this.delegate = 'GPU'; }
-    catch (e) { console.warn('GPU failed, using CPU', e); this.landmarker = await PoseLandmarker.createFromOptions(files, opts('CPU')); this.delegate = 'CPU'; }
+    this.PoseLandmarker = PoseLandmarker; this.files = files; this.opts = opts;
+    try { this.landmarker = await step(`Loading ${settings.model} model on GPU`, () => PoseLandmarker.createFromOptions(files, opts('GPU'))); this.delegate = 'GPU'; }
+    catch (e) {
+      console.warn(e); this.gpuError = e.message;
+      this.landmarker = await step(`Loading ${settings.model} model on CPU (GPU said: ${e.message})`, () => PoseLandmarker.createFromOptions(files, opts('CPU'))); this.delegate = 'CPU';
+    }
+    // run one detection now so a tracking failure shows up here, not silently later
+    if (!this.video.videoWidth) await step('Waiting for first camera frame', () => new Promise((r) => this.video.addEventListener('loadeddata', r, { once: true })));
+    this.lastTs = performance.now();
+    await step(`First tracking pass (${this.delegate})`, async () => this._detect(this.lastTs));
     this.onStatus('');
     this.running = true;
     this._loop();
+  }
+  _detect(t) {
+    try { return this.landmarker.detectForVideo(this.video, t); }
+    catch (e) {
+      if (this.delegate === 'GPU' && !this.switching) { // GPU tracking broke: switch to CPU once
+        this.switching = true; console.warn('GPU detect failed, switching to CPU', e); this.gpuError = e.message;
+        this.PoseLandmarker.createFromOptions(this.files, this.opts('CPU')).then((l) => { this.landmarker = l; this.delegate = 'CPU'; this.switching = false; });
+      }
+      throw e;
+    }
   }
   _loop() {
     const v = this.video;
@@ -83,7 +101,8 @@ export class PoseTracker {
     let t0 = performance.now();
     if (t0 <= this.lastTs) t0 = this.lastTs + 0.01;
     this.lastTs = t0;
-    const r = this.landmarker.detectForVideo(v, t0);
+    let r;
+    try { r = this._detect(t0); } catch (e) { this.lastError = e.message; return; }
     const t1 = performance.now();
     const inferMs = t1 - t0;
     if (this.lastT) { const dt = t1 - this.lastT; this.fps = this.fps ? this.fps * 0.9 + (1000 / dt) * 0.1 : 1000 / dt; }
@@ -311,5 +330,5 @@ export async function keepAwake() {
 export function statsText(f, tracker) {
   if (!f) return '';
   const age = f.frameAge != null ? ` · frame age ${f.frameAge.toFixed(0)}ms` : '';
-  return `${f.fps.toFixed(0)} fps · tracker ${f.inferMs.toFixed(0)}ms${age} · ${tracker.delegate || ''} ${settings.model} · ${f.vw}×${f.vh}`;
+  return `${BUILD} · ${f.fps.toFixed(0)} fps · tracker ${f.inferMs.toFixed(0)}ms${age} · ${tracker.delegate || ''} ${settings.model} · ${f.vw}×${f.vh}`;
 }
