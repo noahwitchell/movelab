@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="manifest" href="manifest.json">
+<title>MoveLab · Sensors</title>
+<link rel="stylesheet" href="style.css">
+<style>
+  main { max-width: 680px; margin: 0 auto; padding: 16px 14px 80px; }
+  section { background: #1d2228; border-radius: 16px; padding: 14px; margin: 12px 0; }
+  h2 { margin: 0 0 6px; font-size: 20px; } p { margin: 6px 0; color: #bbc; }
+  .out { font: 14px ui-monospace, monospace; color: #cde; white-space: pre-wrap; margin-top: 8px; }
+  .counter { display: inline-block; min-width: 120px; margin: 6px 8px 0 0; padding: 10px; border-radius: 12px; background: #2a2f36; text-align: center; transition: background .2s; }
+  .counter b { display: block; font-size: 34px; } .counter.hit { background: #ffd23f; color: #000; transition: none; }
+  canvas.g { width: 100%; height: 120px; background: #111; border-radius: 10px; margin-top: 8px; display: block; }
+  .pad { margin-top: 8px; height: 140px; border-radius: 16px; background: #2d6cdf; display: flex; align-items: center; justify-content: center; font-size: 22px; font-weight: 800; user-select: none; -webkit-user-select: none; touch-action: manipulation; }
+  table.sup td { padding: 2px 10px 2px 0; } .yes { color: #19c37d; } .no { color: #ff6b6b; }
+  .cmd { display: inline-block; margin: 4px; padding: 6px 10px; border-radius: 99px; background: #2a2f36; font-weight: 700; } .cmd.hit { background: #19c37d; color: #000; }
+</style>
+</head>
+<body class="scroll">
+<a class="back" href="index.html">← MoveLab</a>
+<main>
+  <h1>Sensors &amp; web features</h1>
+
+  <section>
+    <h2>What this browser supports</h2>
+    <table class="sup" id="sup"></table>
+  </section>
+
+  <section>
+    <h2>1 · Pocket jumps &amp; steps (motion sensors)</h2>
+    <p>Tap Allow, put the phone in a pocket (or hold it against your belly), then jump and jog. You'll hear a beep for each jump and a tick for each step, so you can tell it's responding without looking.</p>
+    <div class="row" style="justify-content:flex-start"><button id="motionBtn">Allow motion sensors</button> <label class="sl"><input type="checkbox" id="stepTick" checked> tick on steps</label></div>
+    <div><span class="counter" id="jumpBox">Jumps<b id="jumps">0</b></span><span class="counter" id="stepBox">Steps<b id="steps">0</b></span><span class="counter">Steps/min<b id="spm">0</b></span></div>
+    <canvas class="g" id="accG"></canvas>
+    <div class="out" id="motionOut">Not started</div>
+  </section>
+
+  <section>
+    <h2>2 · Tilt (gyroscope)</h2>
+    <p>Hold the phone flat and tilt it to roll the ball into the ring. (Uses the same motion permission.)</p>
+    <canvas class="g" id="tiltG" style="height:220px"></canvas>
+    <div class="out" id="tiltOut"></div>
+  </section>
+
+  <section>
+    <h2>3 · Keep the screen awake</h2>
+    <p>A motion game can't let the phone go to sleep while you're across the room.</p>
+    <button id="wakeBtn">Keep screen awake</button>
+    <div class="out" id="wakeOut"></div>
+  </section>
+
+  <section>
+    <h2>4 · Voice commands</h2>
+    <p>Say: start, stop, pause, jump, punch, menu, next. The word lights up when the phone hears it. Notice how long it takes after you say it.</p>
+    <button id="voiceBtn">Start listening</button>
+    <div id="cmds"></div>
+    <div class="out" id="voiceOut"></div>
+  </section>
+
+  <section>
+    <h2>5 · Audio timing (tap test)</h2>
+    <p>Tap the pad on every beat. Measures how far your taps land from the sound you hear (touch + audio delay), which matters for rhythm games.</p>
+    <button id="tapStart">Start beat</button>
+    <div class="pad" id="pad">TAP ON THE BEAT</div>
+    <div class="out" id="tapOut"></div>
+  </section>
+
+  <section>
+    <h2>6 · Vibration</h2>
+    <button id="vibBtn">Vibrate</button>
+    <div class="out" id="vibOut"></div>
+  </section>
+
+  <section>
+    <h2>7 · Full screen</h2>
+    <button id="fsBtn">Try full screen</button>
+    <div class="out" id="fsOut"></div>
+  </section>
+
+  <section>
+    <h2>8 · TV: separate picture over AirPlay?</h2>
+    <p>Screen Mirroring (Control Center) always works but shows the same thing as the phone. This tests whether a web page can send a <i>different</i> picture to an Apple TV: it turns an animation into a video and offers the AirPlay picker.</p>
+    <canvas id="tvCanvas" width="640" height="360" style="width:100%;border-radius:10px;background:#000"></canvas>
+    <video id="tvVideo" playsinline muted autoplay style="width:40%;margin-top:8px;border-radius:8px;background:#000"></video>
+    <div class="row" style="justify-content:flex-start"><button id="tvBtn">Start video + AirPlay picker</button></div>
+    <div class="out" id="tvOut"></div>
+  </section>
+</main>
+
+<script type="module">
+import { audio, median, BeatClock, perfToAudio, keepAwake } from './common.js';
+const $ = (id) => document.getElementById(id);
+
+// ---------- support table ----------
+function hasWebGL2() { try { return !!document.createElement('canvas').getContext('webgl2'); } catch { return false; } }
+const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
+const sup = [
+  ['Camera (getUserMedia)', !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)],
+  ['Secure page (needed for camera/sensors)', window.isSecureContext],
+  ['Motion sensors', 'DeviceMotionEvent' in window],
+  ['Motion needs permission tap (iOS)', typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function'],
+  ['Keep screen awake (Wake Lock)', 'wakeLock' in navigator],
+  ['Speech recognition', !!Rec],
+  ['Vibration', 'vibrate' in navigator],
+  ['Fullscreen API', !!(document.fullscreenEnabled || document.webkitFullscreenEnabled)],
+  ['Opened from Home Screen (standalone)', matchMedia('(display-mode: standalone)').matches || matchMedia('(display-mode: fullscreen)').matches || navigator.standalone === true],
+  ['AirPlay picker for video', !!(window.WebKitPlaybackTargetAvailabilityEvent)],
+  ['Canvas → video stream', !!HTMLCanvasElement.prototype.captureStream],
+  ['WebGL2 (GPU body tracking)', hasWebGL2()],
+  ['WebGPU', 'gpu' in navigator],
+];
+$('sup').innerHTML = sup.map(([k, v]) => `<tr><td>${k}</td><td class="${v ? 'yes' : 'no'}">${v ? 'yes' : 'no'}</td></tr>`).join('') +
+  `<tr><td>Screen</td><td>${screen.width}×${screen.height} @${devicePixelRatio}x</td></tr><tr><td>Browser</td><td style="font-size:11px">${navigator.userAgent}</td></tr>`;
+
+// ---------- 1 & 2: motion ----------
+const G = 9.81;
+const M = { samples: [], jumps: 0, steps: 0, stepTimes: [], free: 0, lastStep: 0, above: false, count: 0, t0: 0, lastAir: null, beta: 0, gamma: 0 };
+async function askMotion() {
+  audio.ensure();
+  try {
+    if (typeof DeviceMotionEvent.requestPermission === 'function') {
+      const r = await DeviceMotionEvent.requestPermission();
+      if (r !== 'granted') { $('motionOut').textContent = 'Permission: ' + r; return; }
+    }
+    if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') await DeviceOrientationEvent.requestPermission().catch(() => {});
+  } catch (e) { $('motionOut').textContent = 'Error: ' + e.message; return; }
+  M.t0 = performance.now();
+  addEventListener('devicemotion', onMotion);
+  addEventListener('deviceorientation', (e) => { M.beta = e.beta || 0; M.gamma = e.gamma || 0; });
+  $('motionBtn').disabled = true;
+  requestAnimationFrame(drawMotion);
+}
+function bump(id) { const el = $(id); el.classList.add('hit'); setTimeout(() => el.classList.remove('hit'), 200); }
+function onMotion(e) {
+  const a = e.accelerationIncludingGravity; if (!a || a.x == null) return;
+  const now = performance.now();
+  const mag = Math.hypot(a.x, a.y, a.z);
+  M.samples.push({ t: now, m: mag }); while (M.samples.length && now - M.samples[0].t > 5000) M.samples.shift();
+  M.count++;
+  // jump = free fall (near-zero g while in the air) followed by a landing spike
+  if (mag < 0.4 * G) { if (!M.free) M.free = now; }
+  else if (M.free) {
+    const air = now - M.free;
+    if (air > 120 && mag > 1.4 * G) {
+      M.jumps++; M.lastAir = air; $('jumps').textContent = M.jumps; bump('jumpBox'); audio.tone(880, 0.12, 0.35); M.free = 0;
+      M.lastJumpT = now;
+    } else if (mag > 0.6 * G && air < 120) M.free = 0;
+    else if (now - M.free > 1500) M.free = 0;
+  }
+  // step = acceleration peak above ~1.25 g (ignored right around a jump)
+  if (!M.above && mag > 1.25 * G) {
+    M.above = true;
+    if (now - M.lastStep > 260 && !M.free && !(M.lastJumpT && now - M.lastJumpT < 400)) {
+      M.lastStep = now; M.steps++; M.stepTimes.push(now); $('steps').textContent = M.steps; bump('stepBox');
+      if ($('stepTick').checked) audio.tone(1600, 0.025, 0.12);
+    }
+  } else if (M.above && mag < 1.05 * G) M.above = false;
+  M.stepTimes = M.stepTimes.filter((t) => now - t < 6000);
+  $('spm').textContent = M.stepTimes.length >= 3 ? Math.round((M.stepTimes.length - 1) / ((M.stepTimes.at(-1) - M.stepTimes[0]) / 60000)) : 0;
+}
+function drawMotion() {
+  const c = $('accG'), ctx = c.getContext('2d');
+  c.width = c.clientWidth * 2; c.height = c.clientHeight * 2;
+  const W = c.width, H = c.height, now = performance.now();
+  ctx.clearRect(0, 0, W, H);
+  const yOf = (m) => H - (m / (3 * G)) * H;
+  ctx.strokeStyle = '#444'; for (const g of [0.4, 1, 1.25]) { ctx.beginPath(); ctx.moveTo(0, yOf(g * G)); ctx.lineTo(W, yOf(g * G)); ctx.stroke(); }
+  ctx.strokeStyle = '#4ef'; ctx.lineWidth = 3; ctx.beginPath();
+  M.samples.forEach((s, i) => { const x = W - ((now - s.t) / 5000) * W; i ? ctx.lineTo(x, yOf(s.m)) : ctx.moveTo(x, yOf(s.m)); }); ctx.stroke();
+  const el = (now - M.t0) / 1000;
+  $('motionOut').textContent = `Sensor rate: ${(M.count / Math.max(0.1, el)).toFixed(0)} Hz · now ${(M.samples.at(-1)?.m / G || 0).toFixed(2)} g` +
+    (M.lastAir ? `\nLast jump: ${Math.round(M.lastAir)} ms in the air ≈ ${Math.round(G * (M.lastAir / 1000) ** 2 / 8 * 100)} cm high` : '') +
+    '\nGraph lines: 0.4 g (free-fall), 1 g (still), 1.25 g (step)';
+  // tilt
+  const t = $('tiltG'), tc = t.getContext('2d'); t.width = t.clientWidth * 2; t.height = t.clientHeight * 2;
+  const TW = t.width, TH = t.height;
+  M.bx = M.bx ?? TW / 2; M.by = M.by ?? TH / 2; M.vx = M.vx || 0; M.vy = M.vy || 0;
+  M.vx += M.gamma * 0.08; M.vy += M.beta * 0.08; M.vx *= 0.95; M.vy *= 0.95;
+  M.bx = Math.max(20, Math.min(TW - 20, M.bx + M.vx)); M.by = Math.max(20, Math.min(TH - 20, M.by + M.vy));
+  tc.clearRect(0, 0, TW, TH);
+  const rx = TW * 0.7, ry = TH * 0.35;
+  const inRing = Math.hypot(M.bx - rx, M.by - ry) < 40;
+  tc.strokeStyle = inRing ? '#19c37d' : '#888'; tc.lineWidth = 6; tc.beginPath(); tc.arc(rx, ry, 50, 0, 7); tc.stroke();
+  tc.fillStyle = '#ffd23f'; tc.beginPath(); tc.arc(M.bx, M.by, 22, 0, 7); tc.fill();
+  $('tiltOut').textContent = `front/back ${M.beta.toFixed(0)}° · left/right ${M.gamma.toFixed(0)}°${inRing ? '  ✓ in the ring' : ''}`;
+  requestAnimationFrame(drawMotion);
+}
+$('motionBtn').onclick = askMotion;
+
+// ---------- 3: wake lock ----------
+$('wakeBtn').onclick = async () => {
+  if (!('wakeLock' in navigator)) { $('wakeOut').textContent = 'Not supported here.'; return; }
+  try {
+    const l = await navigator.wakeLock.request('screen');
+    $('wakeOut').textContent = 'Screen will stay awake while this page is open. Leave the phone alone for a few minutes to confirm (Auto-Lock must be shorter than that to tell).';
+    l.addEventListener('release', () => ($('wakeOut').textContent += '\nLock released (page hidden?) — tap again to re-request.'));
+  } catch (e) { $('wakeOut').textContent = 'Error: ' + e.message; }
+};
+
+// ---------- 4: voice ----------
+const CMDS = ['start', 'stop', 'pause', 'jump', 'punch', 'menu', 'next'];
+$('cmds').innerHTML = CMDS.map((c) => `<span class="cmd" id="cmd-${c}">${c}</span>`).join('');
+let rec = null;
+$('voiceBtn').onclick = () => {
+  if (!Rec) { $('voiceOut').textContent = 'Speech recognition is not available in this browser.'; return; }
+  if (rec) { rec.stop(); rec = null; $('voiceBtn').textContent = 'Start listening'; return; }
+  rec = new Rec(); rec.continuous = true; rec.interimResults = true; rec.lang = 'en-US';
+  const seen = new Set(); const log = [];
+  let speechStart = 0;
+  rec.onspeechstart = () => { speechStart = performance.now(); };
+  rec.onresult = (e) => {
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const txt = e.results[i][0].transcript.toLowerCase();
+      const key = i + ':';
+      for (const c of CMDS) {
+        if (txt.includes(c) && !seen.has(key + c)) {
+          seen.add(key + c);
+          const el = $('cmd-' + c); el.classList.add('hit'); setTimeout(() => el.classList.remove('hit'), 600);
+          audio.tone(1000, 0.06, 0.2);
+          log.unshift(`${c}  (${e.results[i].isFinal ? 'final' : 'early guess'}${speechStart ? `, ${Math.round(performance.now() - speechStart)} ms after you started talking` : ''})`);
+        }
+      }
+      $('voiceOut').textContent = `Heard: "${txt}"\n` + log.slice(0, 8).join('\n');
+    }
+  };
+  rec.onerror = (e) => { $('voiceOut').textContent = 'Error: ' + e.error; };
+  rec.onend = () => { if (rec) { try { rec.start(); } catch {} } };
+  rec.start(); $('voiceBtn').textContent = 'Stop listening';
+};
+
+// ---------- 5: tap test ----------
+let TAP = null;
+$('tapStart').onclick = () => {
+  audio.ensure();
+  if (TAP) { TAP.clock.stop(); TAP = null; $('tapStart').textContent = 'Start beat'; return; }
+  TAP = { beats: [], diffs: [] };
+  TAP.clock = new BeatClock({ bpm: 90, onBeat: (i, t) => TAP && TAP.beats.push(t) });
+  TAP.clock.start(0.5); $('tapStart').textContent = 'Stop';
+  $('tapOut').textContent = `Audio: base latency ${Math.round((audio.ctx.baseLatency || 0) * 1000)} ms, output latency ${Math.round((audio.ctx.outputLatency || 0) * 1000)} ms, ${audio.ctx.sampleRate} Hz`;
+};
+$('pad').addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  if (!TAP || TAP.beats.length < 3) return;
+  const ta = perfToAudio(e.timeStamp || performance.now());
+  let best = null; for (const b of TAP.beats) { const d = ta - (b + audio.outLatency); if (best === null || Math.abs(d) < Math.abs(best)) best = d; }
+  TAP.diffs.push(best * 1000);
+  const md = median(TAP.diffs);
+  $('tapOut').textContent = `Taps: ${TAP.diffs.length} · median ${Math.round(md)} ms ${md > 0 ? 'after' : 'before'} the beat\nlast: ${TAP.diffs.slice(-8).map((x) => Math.round(x)).join(', ')} ms\nAudio output latency reported: ${Math.round(audio.outLatency * 1000)} ms (already subtracted)`;
+});
+
+// ---------- 6: vibration ----------
+$('vibBtn').onclick = () => {
+  if (!('vibrate' in navigator)) { $('vibOut').textContent = 'Not supported in this browser (iPhone Safari has no vibration for web pages; a native app would).'; return; }
+  const ok = navigator.vibrate([120, 60, 120]); $('vibOut').textContent = ok ? 'Sent a vibration. Did you feel it?' : 'Call refused.';
+};
+
+// ---------- 7: fullscreen ----------
+$('fsBtn').onclick = async () => {
+  const el = document.documentElement;
+  try {
+    if (el.requestFullscreen) await el.requestFullscreen();
+    else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
+    else throw new Error('no fullscreen API for pages');
+    $('fsOut').textContent = 'Requested full screen.';
+  } catch (e) { $('fsOut').textContent = `Not available: ${e.message}.\nOn iPhone, use Share → Add to Home Screen and open from there (standalone: ${sup[8][1] ? 'yes' : 'no'}).`; }
+};
+
+// ---------- 8: TV / AirPlay ----------
+let tvRunning = false;
+function tvAnim() {
+  const c = $('tvCanvas'), ctx = c.getContext('2d'), t = performance.now() / 1000;
+  ctx.fillStyle = '#123'; ctx.fillRect(0, 0, 640, 360);
+  ctx.fillStyle = '#ffd23f'; ctx.beginPath(); ctx.arc(320 + Math.sin(t * 2) * 220, 180 + Math.cos(t * 3) * 100, 30, 0, 7); ctx.fill();
+  ctx.fillStyle = '#fff'; ctx.font = '700 28px system-ui'; ctx.fillText('TV PICTURE (game would go here)  ' + t.toFixed(1), 20, 40);
+  if (tvRunning) requestAnimationFrame(tvAnim);
+}
+$('tvBtn').onclick = () => {
+  const v = $('tvVideo'), out = $('tvOut');
+  if (!tvRunning) { tvRunning = true; tvAnim(); }
+  try {
+    if (!v.srcObject) { v.srcObject = $('tvCanvas').captureStream(30); v.play(); }
+    v.addEventListener('webkitplaybacktargetavailabilitychanged', (e) => (out.textContent += `\nAirPlay targets available: ${e.availability}`));
+    v.addEventListener('webkitcurrentplaybacktargetiswirelesschanged', () => (out.textContent += `\nPlaying on TV now: ${v.webkitCurrentPlaybackTargetIsWireless}`));
+    if (v.webkitShowPlaybackTargetPicker) { v.webkitShowPlaybackTargetPicker(); out.textContent = 'AirPlay picker opened. Pick your Apple TV. If the TV shows the moving ball while the phone page stays as-is, a separate TV picture works from the web.'; }
+    else out.textContent = 'No AirPlay picker in this browser. Screen Mirroring is the web fallback.';
+  } catch (e) { out.textContent = 'Error: ' + e.message; }
+};
+</script>
+</body>
+</html>

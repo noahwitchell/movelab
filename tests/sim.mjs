@@ -1,0 +1,122 @@
+// Feeds synthetic body motion into the move detectors and prints what they detect.
+// Run: node tests/sim.mjs
+globalThis.localStorage = { getItem: () => null, setItem: () => {} };
+const { averageFrames, L } = await import('../common.js');
+const { Moves } = await import('../platformer_moves.js');
+const { Boxer, boxCfg, nameOf } = await import('../boxing_moves.js');
+
+const FPS = 30, ASPECT = 0.75, SCALE = 0.35;
+// standing pose in world meters (hip-centered, y down, z toward camera negative, x mirrored: your left = negative)
+function standing() {
+  const P = Array.from({ length: 33 }, () => ({ x: 0, y: -0.6, z: 0 }));
+  const set = (i, x, y, z = 0) => (P[i] = { x, y, z });
+  set(L.NOSE, 0, -0.68, -0.05);
+  set(L.LSH, -0.18, -0.5); set(L.RSH, 0.18, -0.5);
+  set(L.LEL, -0.22, -0.22); set(L.REL, 0.22, -0.22);
+  set(L.LWR, -0.24, 0.05); set(L.RWR, 0.24, 0.05);
+  set(L.LHIP, -0.1, 0); set(L.RHIP, 0.1, 0);
+  set(L.LKN, -0.11, 0.45); set(L.RKN, 0.11, 0.45);
+  set(L.LAN, -0.11, 0.88); set(L.RAN, 0.11, 0.88);
+  return P;
+}
+const guard = () => {
+  const P = standing();
+  P[L.LEL] = { x: -0.22, y: -0.35, z: -0.12 }; P[L.REL] = { x: 0.22, y: -0.35, z: -0.12 };
+  P[L.LWR] = { x: -0.1, y: -0.6, z: -0.18 }; P[L.RWR] = { x: 0.1, y: -0.6, z: -0.18 };
+  return P;
+};
+// world pose + whole-body offset -> frame (2D landmarks are a simple projection)
+function frame(t, W, off = { x: 0, y: 0 }) {
+  const w = W.map((p) => ({ x: p.x, y: p.y, z: p.z, v: 1 }));
+  const lm = W.map((p) => ({ x: ASPECT / 2 + (p.x + off.x) * SCALE, y: 0.5 + (p.y + off.y) * SCALE, z: 0, v: 1 }));
+  const sm = { x: (lm[11].x + lm[12].x) / 2, y: (lm[11].y + lm[12].y) / 2 }, hm = { x: (lm[23].x + lm[24].x) / 2, y: (lm[23].y + lm[24].y) / 2 };
+  return { t, lm, w, T: Math.hypot(sm.x - hm.x, sm.y - hm.y), fps: FPS, aspect: ASPECT };
+}
+const lerp = (a, b, k) => a + (b - a) * k;
+const lerpP = (A, B, k) => A.map((p, i) => ({ x: lerp(p.x, B[i].x, k), y: lerp(p.y, B[i].y, k), z: lerp(p.z, B[i].z, k) }));
+const bell = (k) => Math.sin(Math.PI * Math.min(1, Math.max(0, k)));
+
+// run a scenario: poseAt(sec) -> {W, off}; returns detected events
+function run(det, dur, poseAt, t0) {
+  const out = [];
+  for (let i = 0; i < dur * FPS; i++) {
+    const s = i / FPS; const { W, off } = poseAt(s);
+    for (const e of det.update(frame(t0 + s * 1000, W, off))) out.push(typeof e === 'string' ? e : e.type === 'punch' ? nameOf(e) + (e.form != null ? `(${e.form}%)` : '') : e.type === 'formdone' ? null : e.kind);
+  }
+  return out.filter(Boolean);
+}
+const summarize = (evs) => { const c = {}; for (const e of evs) c[e] = (c[e] || 0) + 1; return Object.entries(c).map(([k, v]) => `${k}×${v}`).join(' ') || '(nothing)'; };
+
+// ---------------- platformer ----------------
+console.log('PLATFORMER');
+let t = 1000;
+function newMoves() {
+  const m = new Moves();
+  m.setBase(averageFrames(Array.from({ length: 20 }, (_, i) => frame(i * 33, standing()))));
+  return m;
+}
+const S = standing;
+const scen = {
+  'stand still': (s) => ({ W: S(), off: { x: 0, y: 0 } }),
+  'jump (20 cm)': (s) => ({ W: S(), off: { x: 0, y: -0.2 * bell((s - 0.3) / 0.5) } }),
+  'jog in place 3 steps/s': (s) => {
+    const W = S(); const ph = s * 3 * Math.PI; // each knee lifts 1.5×/s
+    for (const [kn, an, sgn] of [[L.LKN, L.LAN, 1], [L.RKN, L.RAN, -1]]) {
+      const lift = Math.max(0, Math.sin(ph) * sgn) * 0.12;
+      W[kn] = { ...W[kn], y: W[kn].y - lift, z: -lift }; W[an] = { ...W[an], y: W[an].y - lift * 1.3 };
+    }
+    return { W, off: { x: 0, y: -0.02 * Math.abs(Math.sin(ph)) } };
+  },
+  'climb hand over hand': (s) => {
+    const W = S(); const ph = Math.floor(s / 0.45) % 2;
+    W[ph ? L.LWR : L.RWR] = { x: ph ? -0.15 : 0.15, y: -1.0, z: 0 }; W[ph ? L.LEL : L.REL] = { x: ph ? -0.2 : 0.2, y: -0.78, z: 0 };
+    W[ph ? L.RWR : L.LWR] = { x: ph ? 0.15 : -0.15, y: -0.75, z: 0 }; W[ph ? L.REL : L.LEL] = { x: ph ? 0.22 : -0.22, y: -0.62, z: 0 };
+    return { W, off: { x: 0, y: 0 } };
+  },
+  'squat / duck': (s) => { const k = bell((s - 0.2) / 1.2); const W = S(); for (const i of [0, 11, 12, 13, 14, 15, 16, 23, 24]) W[i] = { ...W[i], y: W[i].y + 0.3 * k }; return { W, off: { x: 0, y: 0 } }; },
+  'step right 30 cm and back': (s) => ({ W: S(), off: { x: 0.3 * bell((s - 0.2) / 1.4), y: 0 } }),
+  'karate chop': (s) => { const W = S(); const k = s < 0.5 ? 0 : Math.min(1, (s - 0.5) / 0.15); W[L.RWR] = { x: 0.25, y: lerp(-0.85, -0.1, k), z: -0.1 }; W[L.REL] = { x: 0.25, y: lerp(-0.6, -0.3, k), z: 0 }; return { W, off: { x: 0, y: 0 } }; },
+  'sideways swing': (s) => { const W = S(); const k = s < 0.5 ? 0 : Math.min(1, (s - 0.5) / 0.2); W[L.RWR] = { x: lerp(-0.5, 0.75, k), y: -0.45, z: -0.3 }; W[L.REL] = { x: lerp(-0.1, 0.45, k), y: -0.45, z: -0.1 }; return { W, off: { x: 0, y: 0 } }; },
+  'arms out (glide)': (s) => { const W = S(); if (s > 0.3) { W[L.LWR] = { x: -0.85, y: -0.52, z: 0 }; W[L.RWR] = { x: 0.85, y: -0.52, z: 0 }; W[L.LEL] = { x: -0.5, y: -0.5, z: 0 }; W[L.REL] = { x: 0.5, y: -0.5, z: 0 }; } return { W, off: { x: 0, y: 0 } }; },
+};
+for (const [name, fn] of Object.entries(scen)) { const m = newMoves(); console.log(`  ${name.padEnd(26)} → ${summarize(run(m, 2.5, fn, t))}`); t += 5000; }
+
+// ---------------- boxing ----------------
+console.log('\nBOXING (orthodox: left hand leads)');
+boxCfg.southpaw = false;
+function newBoxer() {
+  const b = new Boxer();
+  b.setBase(averageFrames(Array.from({ length: 20 }, (_, i) => frame(i * 33, guard()))));
+  return b;
+}
+// a punch: move one arm from guard to target and back
+function punch(hand, wrist, elbow, rot = 0) {
+  return (s) => {
+    const G0 = guard(), G1 = guard();
+    const wi = hand ? L.RWR : L.LWR, ei = hand ? L.REL : L.LEL;
+    G1[wi] = wrist; G1[ei] = elbow;
+    if (rot) { G1[L.LSH] = { ...G1[L.LSH], z: rot * (hand ? -1 : 1) }; G1[L.RSH] = { ...G1[L.RSH], z: -rot * (hand ? -1 : 1) }; }
+    const k = s < 0.5 ? 0 : s < 0.62 ? (s - 0.5) / 0.12 : s < 0.75 ? 1 : s < 0.95 ? 1 - (s - 0.75) / 0.2 : 0;
+    return { W: lerpP(G0, G1, k), off: { x: 0, y: 0 } };
+  };
+}
+const bscen = {
+  'guard, bouncing': (s) => ({ W: guard(), off: { x: 0, y: -0.04 * Math.abs(Math.sin(s * 6)) } }),
+  'jab (lead straight)': punch(0, { x: -0.12, y: -0.52, z: -0.62 }, { x: -0.16, y: -0.51, z: -0.31 }),
+  'cross (rear straight)': punch(1, { x: 0.02, y: -0.52, z: -0.66 }, { x: 0.1, y: -0.51, z: -0.33 }, 0.12),
+  'lead hook': punch(0, { x: 0.12, y: -0.56, z: -0.38 }, { x: -0.32, y: -0.55, z: -0.3 }, 0.1),
+  'rear hook': punch(1, { x: -0.12, y: -0.56, z: -0.38 }, { x: 0.32, y: -0.55, z: -0.3 }, 0.1),
+  'rear uppercut (from low)': (s) => {
+    const A = guard(), B = guard(), C = guard();
+    B[L.RWR] = { x: 0.15, y: -0.22, z: -0.22 }; B[L.REL] = { x: 0.2, y: -0.12, z: -0.05 };
+    C[L.RWR] = { x: 0.05, y: -0.7, z: -0.32 }; C[L.REL] = { x: 0.14, y: -0.4, z: -0.2 };
+    C[L.LSH] = { ...C[L.LSH], z: 0.08 }; C[L.RSH] = { ...C[L.RSH], z: -0.08 };
+    const W = s < 0.3 ? A : s < 0.5 ? lerpP(A, B, (s - 0.3) / 0.2) : s < 0.62 ? lerpP(B, C, (s - 0.5) / 0.12) : s < 0.75 ? C : s < 0.95 ? lerpP(C, A, (s - 0.75) / 0.2) : A;
+    return { W, off: { x: 0, y: 0 } };
+  },
+  'block (fists to forehead)': (s) => { const A = guard(), B = guard(); B[L.LWR] = { x: -0.08, y: -0.76, z: -0.12 }; B[L.RWR] = { x: 0.08, y: -0.76, z: -0.12 }; B[L.LEL] = { x: -0.14, y: -0.5, z: -0.15 }; B[L.REL] = { x: 0.14, y: -0.5, z: -0.15 }; const k = s < 0.4 ? 0 : s < 0.55 ? (s - 0.4) / 0.15 : s < 1.4 ? 1 : s < 1.55 ? 1 - (s - 1.4) / 0.15 : 0; return { W: lerpP(A, B, k), off: { x: 0, y: 0 } }; },
+  'jab-cross combo': (s) => s < 1 ? bscen['jab (lead straight)'](s) : bscen['cross (rear straight)'](s - 0.6),
+  'slip right': (s) => { const W = guard(); const k = bell((s - 0.4) / 0.6); for (const i of [0, 11, 12, 13, 14, 15, 16]) W[i] = { ...W[i], x: W[i].x + 0.25 * k * (i === 0 ? 1 : 0.6) }; return { W, off: { x: 0, y: 0 } }; },
+  'duck': (s) => { const k = bell((s - 0.4) / 0.7); return { W: guard(), off: { x: 0, y: 0.3 * k } }; },
+};
+for (const [name, fn] of Object.entries(bscen)) { const b = newBoxer(); console.log(`  ${name.padEnd(26)} → ${summarize(run(b, 2.0, fn, t))}`); t += 5000; }

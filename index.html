@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="manifest.json">
+<title>MoveLab</title>
+<link rel="stylesheet" href="style.css">
+<style>
+  main { max-width: 640px; margin: 0 auto; padding: 20px 16px 60px; }
+  h1 { margin: 6px 0 2px; } .sub { color: #9ab; margin-top: 0; }
+  .card { display: block; background: #1d2228; border-radius: 16px; padding: 16px; margin: 12px 0; text-decoration: none; color: #eee; }
+  .card b { font-size: 20px; display: block; margin-bottom: 4px; color: #fff; }
+  .card span { color: #aab; font-size: 15px; }
+  .opts { background: #1d2228; border-radius: 16px; padding: 14px 16px; margin: 12px 0; }
+  .opts label { display: block; margin: 6px 0; }
+  ol { padding-left: 20px; color: #ccd; } li { margin: 4px 0; }
+</style>
+</head>
+<body class="scroll">
+<main>
+  <h1>MoveLab</h1>
+  <p class="sub">Motion-game responsiveness tests. Not games yet: each page checks whether the phone can see a move and how fast it responds.</p>
+
+  <a class="card" href="platformer.html"><b>1 · Platformer moves</b><span>Jog in place to run, climb, jump, duck, lean, karate chop, sideways swing, arms out to glide. Sandbox, a timed drill, and a lag test.</span></a>
+  <a class="card" href="boxing.html"><b>2 · Boxing rhythm</b><span>Jab, cross, hook, uppercut, block, slip, duck. Learn mode with form tips, a punch accuracy test, and a beat track with timing scores and a bounce meter.</span></a>
+  <a class="card" href="sensors.html"><b>3 · Phone sensors &amp; web features</b><span>Pocket jump/step detection (motion sensors), tilt, keep-screen-awake, voice commands, audio timing, vibration, full screen, TV mirroring.</span></a>
+
+  <div class="opts">
+    <b>Tracker settings</b> (used by pages 1 and 2)
+    <label>Body tracking model:
+      <select id="model"><option value="lite">Lite (fastest)</option><option value="full">Full (more accurate)</option><option value="heavy">Heavy (most accurate, slow)</option></select></label>
+    <label>Camera resolution:
+      <select id="res"><option value="sd">640×480 (faster)</option><option value="hd">1280×720</option></select></label>
+  </div>
+
+  <div class="opts">
+    <b>Setup</b>
+    <ol>
+      <li>Prop the phone upright at about waist-to-chest height, screen facing you.</li>
+      <li>Step back 6–8 ft so your whole body, head to feet, is in the picture.</li>
+      <li>Good light in front of you (not a bright window behind you).</li>
+      <li>Raise a hand to chest height to get a yellow cursor. Hold it over a button for 1 second to press it, so you never have to walk back and tap.</li>
+      <li>Want it on the TV? Control Center → Screen Mirroring (the web version can only mirror the whole phone screen).</li>
+      <li>Optional: Share → Add to Home Screen, then open it from there for full screen.</li>
+    </ol>
+  </div>
+</main>
+<script>
+  for (const id of ['model', 'res']) {
+    const el = document.getElementById(id), key = 'ml_' + id;
+    el.value = localStorage.getItem(key) || el.options[0].value;
+    el.onchange = () => localStorage.setItem(key, el.value);
+  }
+</script>
+</body>
+</html>

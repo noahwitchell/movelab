@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="manifest" href="manifest.json">
+<title>MoveLab · Platformer moves</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<video id="cam" playsinline muted autoplay></video>
+<canvas id="game"></canvas>
+<a class="back" href="index.html">← MoveLab</a>
+<div class="hud">
+  <div class="stats" id="stats">—</div>
+  <span class="chip" id="c-run">RUN</span><span class="chip" id="c-climb">CLIMB</span><span class="chip" id="c-jump">JUMP</span>
+  <span class="chip" id="c-duck">DUCK</span><span class="chip" id="c-left">◀ LEFT</span><span class="chip" id="c-right">RIGHT ▶</span>
+  <span class="chip" id="c-chop">CHOP</span><span class="chip" id="c-swing">SWING</span><span class="chip" id="c-glide">GLIDE</span>
+  <div class="stats" id="dbg"></div>
+</div>
+<div class="msg" id="msg"></div>
+
+<div class="panel center" id="startPanel">
+  <div class="big">Platformer moves</div>
+  <p>Prop the phone up, step back until your whole body is in view.<br>Jog in place to run · reach hand over hand to climb · jump · squat to duck · lean or step left/right · karate chop · sideways swing · arms straight out to glide.</p>
+  <button id="go">Tap to start camera</button>
+</div>
+
+<div class="panel bottom hidden" id="menu">
+  <button data-dwell class="alt" id="b-cal">Recalibrate</button>
+  <button data-dwell id="b-drill">Drill</button>
+  <button data-dwell class="alt" id="b-lagjump">Lag test: jump</button>
+  <button data-dwell class="alt" id="b-lagchop">Lag test: chop</button>
+  <label class="sl">Sensitivity <input type="range" id="sens" min="0.6" max="1.4" step="0.05"> <span id="sensv"></span></label>
+</div>
+
+<div class="panel center hidden" id="resPanel">
+  <div class="big" id="resTitle">Results</div>
+  <div class="results" id="results"></div>
+  <div class="row"><button data-dwell id="b-close">Back to sandbox</button></div>
+</div>
+
+<script type="module">
+import { Moves } from './platformer_moves.js';
+import { PoseTracker, L, mid, vis, settings, drawCamera, drawSkeleton, Calibrator, HandsFree, fitCanvas, keepAwake, statsText, audio, BeatClock, perfToAudio, median } from './common.js';
+
+const $ = (id) => document.getElementById(id);
+const video = $('cam'), canvas = $('game');
+let frame = null;
+let st = { run: 0, climb: false, duck: false, lane: 0, glide: false };
+const cal = new Calibrator(3);
+const hf = new HandsFree();
+let mode = 'calibrate'; // calibrate | sandbox | drill | lag
+
+const moves = new Moves();
+
+
+// ---------------- chips ----------------
+const flashT = {};
+function flash(name) { flashT[name] = performance.now(); }
+function updateChips() {
+  const now = performance.now();
+  const on = { run: st.run > 0, climb: st.climb, duck: st.duck, left: st.lane < 0, right: st.lane > 0, glide: st.glide };
+  for (const k of ['run', 'climb', 'jump', 'duck', 'left', 'right', 'chop', 'swing', 'glide']) {
+    const el = $('c-' + k);
+    el.classList.toggle('flash', now - (flashT[k] || 0) < 250);
+    el.classList.toggle('on', !!on[k]);
+  }
+  $('c-run').textContent = st.run > 0 ? `RUN ${st.run.toFixed(1)}/s` : 'RUN';
+}
+
+// ---------------- little game world ----------------
+const G = { dist: 0, speed: 0, y: 0, vy: 0, x: 0.35, rungs: 0, slashes: [], last: performance.now(), climbAnim: 0 };
+function onEvent(e, t) {
+  if (e === 'jump' && G.y === 0) { G.vy = -1.25; }
+  if (e === 'chop') G.slashes.push({ t, kind: 'chop' });
+  if (e === 'swing') G.slashes.push({ t, kind: 'swing' });
+  if (e === 'rung') { G.rungs++; G.climbAnim = t; }
+}
+function stepWorld(now) {
+  const dt = Math.min(0.05, (now - G.last) / 1000); G.last = now;
+  const target = st.run * 0.22; // screen-widths per second
+  G.speed += (target - G.speed) * Math.min(1, dt * 8);
+  G.dist += G.speed * dt;
+  // jump physics (units: character heights)
+  if (G.vy !== 0 || G.y < 0) {
+    const grav = st.glide && G.vy > 0 ? 0.6 : 4.2;
+    G.vy += grav * dt;
+    if (st.glide && G.vy > 0.25) G.vy = 0.25;
+    G.y += G.vy * dt;
+    if (G.y >= 0) { G.y = 0; G.vy = 0; }
+  }
+  const tx = st.lane < 0 ? 0.18 : st.lane > 0 ? 0.55 : 0.36;
+  G.x += (tx - G.x) * Math.min(1, dt * 10);
+  G.slashes = G.slashes.filter((s) => now - s.t < 300);
+}
+function stick(ctx, x, footY, h, pose, t) {
+  // simple stick figure; pose: {lean, legA, legB, armA, armB, crouch, armsOut, armsUp}
+  const head = h * 0.13, torso = h * 0.33, leg = h * 0.42 * (pose.crouch ? 0.6 : 1), arm = h * 0.3;
+  const hipY = footY - leg; const shY = hipY - torso;
+  ctx.lineWidth = h * 0.05; ctx.lineCap = 'round'; ctx.strokeStyle = '#ffe9c7'; ctx.fillStyle = '#ffe9c7';
+  const line = (x1, y1, x2, y2) => { ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke(); };
+  line(x, hipY, x, shY);
+  ctx.beginPath(); ctx.arc(x, shY - head * 1.1, head, 0, 7); ctx.fill();
+  for (const a of [pose.legA, pose.legB]) line(x, hipY, x + Math.sin(a) * leg, hipY + Math.cos(a) * leg);
+  if (pose.armsOut) { line(x, shY, x - arm * 1.2, shY); line(x, shY, x + arm * 1.2, shY); }
+  else if (pose.armsUp) { line(x, shY, x - arm * 0.3, shY - arm * (pose.upA ? 1 : 0.6)); line(x, shY, x + arm * 0.3, shY - arm * (pose.upA ? 0.6 : 1)); }
+  else for (const a of [pose.armA, pose.armB]) line(x, shY, x + Math.sin(a) * arm, shY + Math.cos(a) * arm);
+  return { shY, hipY };
+}
+function drawWorld(ctx, W, H, now) {
+  const sky = ctx.createLinearGradient(0, 0, 0, H); sky.addColorStop(0, '#1b2a4a'); sky.addColorStop(1, '#3c5a7a');
+  ctx.fillStyle = sky; ctx.fillRect(0, 0, W, H);
+  const groundY = H * 0.78;
+  ctx.fillStyle = '#2c4a2c'; ctx.fillRect(0, groundY, W, H - groundY);
+  // scrolling ground blocks + background posts show speed
+  const off = (G.dist * W) % 80;
+  ctx.fillStyle = '#3d6b3d'; for (let x = -off; x < W; x += 80) ctx.fillRect(x, groundY, 40, 10);
+  const off2 = (G.dist * W * 0.4) % 160;
+  ctx.fillStyle = '#ffffff18'; for (let x = -off2; x < W; x += 160) ctx.fillRect(x, groundY - H * 0.35, 18, H * 0.35);
+  const h = Math.min(H * 0.26, W * 0.25);
+  const x = G.x * W;
+  let pose;
+  if (st.climb) {
+    // ladder
+    ctx.strokeStyle = '#b5824a'; ctx.lineWidth = 6;
+    const lx = x, top = H * 0.12;
+    ctx.beginPath(); ctx.moveTo(lx - h * 0.25, groundY); ctx.lineTo(lx - h * 0.25, top); ctx.moveTo(lx + h * 0.25, groundY); ctx.lineTo(lx + h * 0.25, top); ctx.stroke();
+    const rOff = (G.rungs * 18 + Math.min(1, (now - G.climbAnim) / 200) * 18) % 36;
+    for (let y = groundY - rOff; y > top; y -= 36) { ctx.beginPath(); ctx.moveTo(lx - h * 0.25, y); ctx.lineTo(lx + h * 0.25, y); ctx.stroke(); }
+    pose = { legA: 0.2, legB: -0.2, armsUp: true, upA: G.rungs % 2 === 0 };
+  } else if (G.y < 0) {
+    pose = st.glide ? { legA: 0.3, legB: -0.3, armsOut: true } : { legA: 0.9, legB: -0.5, armA: 2.6, armB: -2.6 };
+  } else if (st.duck) {
+    pose = { crouch: true, legA: 0.8, legB: -0.8, armA: 1.2, armB: 0.9 };
+  } else if (G.speed > 0.01) {
+    const ph = G.dist * 40;
+    pose = { legA: Math.sin(ph) * 0.8, legB: -Math.sin(ph) * 0.8, armA: -Math.sin(ph) * 0.9, armB: Math.sin(ph) * 0.9 };
+  } else pose = st.glide ? { legA: 0.15, legB: -0.15, armsOut: true } : { legA: 0.15, legB: -0.15, armA: 0.2, armB: -0.2 };
+  const footY = groundY + G.y * h;
+  // shadow
+  ctx.fillStyle = '#0004'; ctx.beginPath(); ctx.ellipse(x, groundY + 4, h * 0.25, h * 0.05, 0, 0, 7); ctx.fill();
+  const body = stick(ctx, x, footY, h, pose, now);
+  for (const s of G.slashes) {
+    const k = (now - s.t) / 300;
+    ctx.strokeStyle = `rgba(255,230,80,${1 - k})`; ctx.lineWidth = h * 0.08;
+    ctx.beginPath();
+    if (s.kind === 'chop') ctx.arc(x + h * 0.25, body.shY, h * 0.45, -1.4, 0.6);
+    else ctx.arc(x, body.shY + h * 0.1, h * 0.55, -0.9, 0.9);
+    ctx.stroke();
+  }
+  ctx.fillStyle = '#fff'; ctx.font = `700 ${Math.round(H * 0.03)}px system-ui`;
+  ctx.fillText(`Distance ${G.dist.toFixed(1)}   Ladder rungs ${G.rungs}`, 14, H * 0.74);
+}
+
+// ---------------- drill & lag test ----------------
+const DRILL = ['jump', 'duck', 'run', 'climb', 'left', 'right', 'chop', 'swing', 'glide'];
+const LABEL = { jump: 'JUMP', duck: 'DUCK', run: 'JOG IN PLACE', climb: 'CLIMB', left: 'LEAN LEFT', right: 'LEAN RIGHT', chop: 'KARATE CHOP', swing: 'SIDE SWING', glide: 'ARMS OUT' };
+let drill = null, lag = null;
+function startDrill() {
+  const list = [...DRILL].sort(() => Math.random() - 0.5);
+  drill = { list, i: 0, phase: 'ready', t: performance.now() + 1500, res: [], extras: [] };
+  mode = 'drill'; $('menu').classList.add('hidden');
+}
+function drillTick(now) {
+  if (!drill) return;
+  const m = drill.list[drill.i];
+  if (drill.phase === 'ready') {
+    $('msg').textContent = `Get ready: ${LABEL[m]}\n(return to standing)`;
+    if (now > drill.t && !st.climb && st.run === 0 && st.lane === 0 && !st.duck && !st.glide) { drill.phase = 'go'; drill.tGo = now; drill.extras = []; audio.tone(1200, 0.1, 0.3); }
+  } else if (drill.phase === 'go') {
+    $('msg').textContent = `GO: ${LABEL[m]}!`;
+    if (now - drill.tGo > 4000) finishPrompt(null);
+  } else if (drill.phase === 'gap') {
+    if (now > drill.t) { drill.i++; if (drill.i >= drill.list.length) endDrill(); else { drill.phase = 'ready'; drill.t = now + 1200 + Math.random() * 800; } }
+  }
+}
+function drillEvent(e, t) {
+  if (!drill || drill.phase !== 'go') return;
+  const m = drill.list[drill.i];
+  if (e === m) finishPrompt(t - drill.tGo);
+  else if (DRILL.includes(e)) drill.extras.push(e);
+}
+function finishPrompt(ms) {
+  const m = drill.list[drill.i];
+  drill.res.push({ m, ms, extras: [...drill.extras] });
+  $('msg').textContent = ms == null ? `Missed ${LABEL[m]}` : `${LABEL[m]} ✓ ${Math.round(ms)} ms`;
+  ms == null ? audio.miss() : audio.hit();
+  drill.phase = 'gap'; drill.t = performance.now() + 1100;
+}
+function endDrill() {
+  const rows = drill.res.map((r) => `<tr><td>${LABEL[r.m]}</td><td>${r.ms == null ? 'MISSED' : Math.round(r.ms) + ' ms'}</td><td>${r.extras.join(', ') || '—'}</td></tr>`).join('');
+  const hits = drill.res.filter((r) => r.ms != null);
+  const avg = hits.length ? Math.round(hits.reduce((a, r) => a + r.ms, 0) / hits.length) : 0;
+  $('resTitle').textContent = `Drill: ${hits.length}/${drill.res.length} detected · avg ${avg} ms`;
+  $('results').innerHTML = `<p>Time from the GO beep until the move registered (includes your own reaction time, roughly 250 ms).</p><table><tr><th>Move</th><th>Time</th><th>Wrong moves seen</th></tr>${rows}</table>`;
+  drill = null; $('msg').textContent = ''; showResults();
+}
+function startLag(kind) {
+  mode = 'lag'; $('menu').classList.add('hidden');
+  lag = { kind, diffs: [], beats: [], clock: new BeatClock({ bpm: 60, onBeat: (i, t) => lag && lag.beats.push(t) }) };
+  lag.clock.start(1.0);
+}
+function lagTick() {
+  if (!lag) return;
+  const n = lag.beats.length;
+  $('msg').textContent = n < 4 ? `Listen… count-in ${4 - Math.max(0, n - 1)}` : `${lag.kind === 'jump' ? 'JUMP' : 'CHOP'} on every beat  (${lag.diffs.length}/8)`;
+}
+function lagEvent(e, t) {
+  if (!lag || e !== lag.kind || lag.beats.length < 5) return;
+  const ta = perfToAudio(t), outL = audio.outLatency;
+  let best = null;
+  for (const b of lag.beats.slice(4)) { const dd = ta - (b + outL); if (best === null || Math.abs(dd) < Math.abs(best)) best = dd; }
+  if (best === null || Math.abs(best) > 0.5) return;
+  lag.diffs.push(best * 1000);
+  if (lag.diffs.length >= 8) {
+    lag.clock.stop();
+    const md = median(lag.diffs), spread = (Math.max(...lag.diffs) - Math.min(...lag.diffs)) / 2;
+    $('resTitle').textContent = `Lag test (${lag.kind}): ${Math.round(md)} ms after the beat`;
+    $('results').innerHTML = `<p>Median delay between hearing the beat and the game registering your ${lag.kind}: <b>${Math.round(md)} ms</b> (spread ±${Math.round(spread)} ms).<br>This includes camera, tracking and detection delay, plus how early or late you moved. ${lag.kind === 'jump' ? 'A jump registers partway up, so it reads later than a chop.' : ''}<br>Rule of thumb: under ~120 ms feels instant, 120–200 ms is playable, over 250 ms feels laggy.</p><p>Each: ${lag.diffs.map((x) => Math.round(x)).join(', ')} ms</p><p>Audio output latency reported by the phone: ${Math.round(outL * 1000)} ms (already subtracted).</p>`;
+    lag = null; $('msg').textContent = ''; showResults();
+  }
+}
+function showResults() { mode = 'results'; $('resPanel').classList.remove('hidden'); $('menu').classList.add('hidden'); }
+
+// ---------------- main loop ----------------
+function onFrame(f) {
+  frame = f;
+  if (mode === 'calibrate') {
+    const b = cal.feed(f);
+    $('msg').textContent = cal.msg;
+    if (b) { moves.reset(); moves.setBase(b); mode = 'sandbox'; $('msg').textContent = ''; $('menu').classList.remove('hidden'); audio.tone(880, 0.12); }
+  } else {
+    const evs = moves.update(f); st = moves.st;
+    for (const e of evs) {
+      if (['jump', 'duck', 'chop', 'swing', 'glide', 'climb', 'run'].includes(e)) flash(e);
+      if (e === 'left' || e === 'right') flash(e);
+      if (e === 'jump' || e === 'chop' || e === 'swing') audio.tone(e === 'jump' ? 520 : 760, 0.05, 0.12);
+      onEvent(e, f.t);
+      drillEvent(e, f.t);
+      lagEvent(e, f.t);
+    }
+  }
+  hf.enabled = mode === 'sandbox' || mode === 'results';
+  hf.update(f);
+  const d = moves.dbg; const fx = (v) => (v == null ? '–' : v.toFixed(2));
+  $('stats').textContent = statsText(f, tracker) + (f.lm ? '' : ' · NO PERSON');
+  $('dbg').textContent = moves.base ? `rise ${fx(d.rise)} drop ${fx(d.drop)} knees ${d.lift ? d.lift.map(fx).join('/') : ''} hands-up ${d.up ? d.up.map(fx).join('/') : ''} side ${fx(d.dx)} wrist v ${d.v ? d.v.map((v) => v.map((x) => x.toFixed(1)).join(',')).join(' | ') : ''}` : '';
+}
+
+function draw() {
+  const now = performance.now();
+  const { ctx, w: W, h: H } = fitCanvas(canvas);
+  stepWorld(now);
+  drawWorld(ctx, W, H, now);
+  // camera picture-in-picture (top right)
+  const ph = mode === 'calibrate' ? H * 0.6 : H * 0.34, pw = ph * (video.videoWidth / (video.videoHeight || 1) || 0.75);
+  const rect = mode === 'calibrate' ? { x: (W - pw) / 2, y: H * 0.2, w: pw, h: ph } : { x: W - pw - 8, y: 70, w: pw, h: ph };
+  ctx.fillStyle = '#000'; ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
+  const cam = drawCamera(ctx, video, rect, 0.9);
+  drawSkeleton(ctx, frame, cam);
+  updateChips();
+  drillTick(now); lagTick();
+  requestAnimationFrame(draw);
+}
+
+// ---------------- UI wiring ----------------
+let tracker;
+$('sens').value = settings.sens; $('sensv').textContent = settings.sens.toFixed(2);
+$('sens').oninput = (e) => { settings.sens = parseFloat(e.target.value); $('sensv').textContent = settings.sens.toFixed(2); };
+$('b-cal').onclick = () => { mode = 'calibrate'; cal.start(true); $('menu').classList.add('hidden'); };
+$('b-drill').onclick = startDrill;
+$('b-lagjump').onclick = () => startLag('jump');
+$('b-lagchop').onclick = () => startLag('chop');
+$('b-close').onclick = () => { $('resPanel').classList.add('hidden'); $('menu').classList.remove('hidden'); mode = 'sandbox'; };
+$('go').onclick = async () => {
+  audio.ensure(); keepAwake();
+  $('go').disabled = true;
+  tracker = new PoseTracker({ video, onFrame, onStatus: (s) => ($('msg').textContent = s) });
+  try {
+    await tracker.start();
+    $('startPanel').classList.add('hidden');
+    cal.start(true);
+    requestAnimationFrame(draw);
+  } catch (e) { $('msg').textContent = 'Error: ' + e.message; $('go').disabled = false; console.error(e); }
+};
+</script>
+</body>
+</html>

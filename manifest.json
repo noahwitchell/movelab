@@ -1,0 +1,8 @@
+{
+  "name": "MoveLab",
+  "short_name": "MoveLab",
+  "start_url": "index.html",
+  "display": "fullscreen",
+  "background_color": "#111111",
+  "theme_color": "#111111"
+}

@@ -1,0 +1,384 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="manifest" href="manifest.json">
+<title>MoveLab · Boxing rhythm</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<video id="cam" playsinline muted autoplay></video>
+<canvas id="game"></canvas>
+<a class="back" href="index.html">← MoveLab</a>
+<div class="hud">
+  <div class="stats" id="stats">—</div>
+  <span class="chip" id="c-jab">JAB</span><span class="chip" id="c-cross">CROSS</span><span class="chip" id="c-hook">HOOK</span>
+  <span class="chip" id="c-uppercut">UPPERCUT</span><span class="chip" id="c-block">BLOCK</span><span class="chip" id="c-slip">SLIP</span><span class="chip" id="c-duck">DUCK</span>
+  <div class="stats" id="dbg"></div>
+</div>
+<div class="msg" id="msg"></div>
+
+<div class="panel center" id="startPanel">
+  <div class="big">Boxing rhythm</div>
+  <p>Prop the phone up at about chest height, step back until you're in view from head to at least the knees.<br>Stand in a boxing stance, turned slightly (lead foot forward), hands up by your chin.</p>
+  <div class="row"><button class="alt" id="stanceBtn">Stance: Orthodox (left foot forward)</button></div>
+  <div class="row" style="margin-top:12px"><button id="go">Tap to start camera</button></div>
+</div>
+
+<div class="panel bottom hidden" id="menu">
+  <button data-dwell id="b-rhythm">Rhythm</button>
+  <button data-dwell class="alt" id="b-learn">Learn</button>
+  <button data-dwell class="alt" id="b-acc">Accuracy test</button>
+  <button data-dwell class="alt" id="b-sync">Sync timing</button>
+  <button data-dwell class="alt" id="b-bpm">100 BPM</button>
+  <button data-dwell class="alt small" id="b-cal">Recalibrate</button>
+  <label class="sl">Punch sensitivity <input type="range" id="sens" min="0.6" max="1.4" step="0.05"> <span id="sensv"></span></label>
+</div>
+
+<div class="panel bottom hidden" id="learnMenu">
+  <button data-dwell id="l-jab">Jab</button><button data-dwell id="l-cross">Cross</button><button data-dwell id="l-hook">Hook</button>
+  <button data-dwell id="l-uppercut">Uppercut</button><button data-dwell id="l-block">Block</button><button data-dwell id="l-slip">Slip</button>
+  <button data-dwell id="l-duck">Duck</button><button data-dwell class="alt" id="l-back">Back</button>
+</div>
+<div class="panel bottom hidden" id="stopBar"><button data-dwell class="alt" id="b-stop">Stop</button></div>
+
+<div class="panel center hidden" id="resPanel">
+  <div class="big" id="resTitle">Results</div>
+  <div class="results" id="results"></div>
+  <div class="row"><button data-dwell id="b-close">OK</button></div>
+</div>
+
+<script type="module">
+import { Boxer, boxCfg, nameOf, clamp01 } from './boxing_moves.js';
+import { PoseTracker, L, mid, vis, settings, drawCamera, drawSkeleton, Calibrator, HandsFree, fitCanvas, keepAwake, statsText, audio, BeatClock, perfToAudio, median, dist3, sub3, angle3 } from './common.js';
+
+const $ = (id) => document.getElementById(id);
+const video = $('cam'), canvas = $('game');
+let frame = null, tracker;
+const cal = new Calibrator(2);
+const hf = new HandsFree();
+let mode = 'calibrate'; // calibrate | free | learn | acc | rhythm | sync | results
+let southpaw = localStorage.getItem('ml_southpaw') === '1'; boxCfg.southpaw = southpaw;
+let bpm = parseInt(localStorage.getItem('ml_bpm') || '100', 10);
+let syncOffset = parseFloat(localStorage.getItem('ml_box_offset') || '0'); // seconds
+
+const boxer = new Boxer();
+
+// ---------------- chips & last-punch card ----------------
+const flashT = {};
+let lastPunch = null;
+function updateChips() {
+  const now = performance.now();
+  for (const k of ['jab', 'cross', 'hook', 'uppercut', 'block', 'slip', 'duck']) $('c-' + k).classList.toggle('flash', now - (flashT[k] || 0) < 300);
+  $('c-block').classList.toggle('on', boxer.block);
+  $('c-duck').classList.toggle('on', boxer.duck);
+}
+
+// ---------------- rhythm game ----------------
+const PATTERNS = [
+  ['jab', 'cross', null, null], ['jab', 'jab', 'cross', null], ['jab', 'cross', 'hook', null], ['jab', 'cross', 'uppercut', null],
+  ['hook', null, 'hook', null], ['block', null, 'jab', 'cross'], ['slip', null, 'cross', null], ['duck', null, 'uppercut', null], ['jab', 'cross', 'jab', 'cross'],
+];
+const COLORS = { jab: '#4ea8ff', cross: '#ff6b6b', hook: '#ffb84d', uppercut: '#c77dff', block: '#8fd694', slip: '#5ee0e0', duck: '#f0e68c' };
+let R = null;
+function startRhythm() {
+  hideMenus(); $('stopBar').classList.remove('hidden');
+  const cues = [];
+  const bars = 12, countIn = 8;
+  for (let b = 0; b < bars; b++) {
+    const pat = b < 2 ? PATTERNS[0] : PATTERNS[Math.floor(Math.random() * PATTERNS.length)];
+    pat.forEach((kind, i) => kind && cues.push({ beat: countIn + b * 4 + i, kind, judged: null }));
+  }
+  R = { cues, score: 0, combo: 0, maxCombo: 0, counts: { Perfect: 0, Great: 0, Okay: 0, Miss: 0, Wrong: 0 }, forms: [], bounceSum: 0, bounceN: 0, meter: 0.5, lastJ: null, endBeat: countIn + bars * 4 + 2 };
+  R.clock = new BeatClock({ bpm, onBeat: (i) => { if (i < countIn && i % 4 === 0) audio.tone(1320, 0.05, 0.15); } });
+  R.clock.start(1.0);
+  mode = 'rhythm';
+}
+const cueTime = (c) => R.clock.beatTime(c.beat) + audio.outLatency + syncOffset; // when the system will "see" a perfectly timed move
+function rhythmEvent(e) {
+  if (!R || !e.kind) return;
+  const ta = perfToAudio(e.tHit);
+  let best = null, bestAny = null;
+  for (const c of R.cues) {
+    if (c.judged) continue;
+    const dd = ta - cueTime(c);
+    if (Math.abs(dd) > 0.32) continue;
+    if (c.kind === e.kind && (!best || Math.abs(dd) < Math.abs(best.dd))) best = { c, dd };
+    if (!bestAny || Math.abs(dd) < Math.abs(bestAny.dd)) bestAny = { c, dd };
+  }
+  if (best) {
+    const a = Math.abs(best.dd);
+    const j = a < 0.075 ? 'Perfect' : a < 0.14 ? 'Great' : 'Okay';
+    best.c.judged = j; R.counts[j]++; R.combo++; R.maxCombo = Math.max(R.maxCombo, R.combo);
+    const form = e.form ?? 80; if (e.type === 'punch') R.forms.push(form);
+    const mult = Math.min(3, 1 + Math.floor(R.combo / 8) * 0.5);
+    R.score += Math.round({ Perfect: 300, Great: 200, Okay: 100 }[j] * (0.5 + form / 200) * mult * (0.75 + R.meter * 0.5));
+    R.lastJ = { text: `${j}  ${best.dd > 0 ? 'late' : 'early'} ${Math.round(a * 1000)}ms`, t: performance.now(), color: '#19c37d' };
+    audio.tone(j === 'Perfect' ? 1046 : 880, 0.05, 0.12);
+  } else if (bestAny) {
+    bestAny.c.judged = 'Wrong'; R.counts.Wrong++; R.combo = 0;
+    R.lastJ = { text: `Wanted ${bestAny.c.kind.toUpperCase()}, saw ${nameOf(e).toUpperCase()}`, t: performance.now(), color: '#ff6b6b' };
+  }
+}
+function rhythmTick(dt) {
+  if (!R) return;
+  const now = audio.ctx.currentTime;
+  for (const c of R.cues) if (!c.judged && now > cueTime(c) + 0.35) { c.judged = 'Miss'; R.counts.Miss++; R.combo = 0; R.lastJ = { text: `Missed ${c.kind.toUpperCase()}`, t: performance.now(), color: '#ff6b6b' }; }
+  const moving = boxer.bounce > 0.35;
+  R.meter = clamp01(R.meter + (moving ? 0.5 : -0.35) * dt);
+  R.bounceSum += R.meter; R.bounceN++;
+  if (now > R.clock.beatTime(R.endBeat)) endRhythm();
+}
+function endRhythm() {
+  R.clock.stop();
+  const c = R.counts, total = R.cues.length;
+  const avgForm = R.forms.length ? Math.round(R.forms.reduce((a, b) => a + b, 0) / R.forms.length) : 0;
+  $('resTitle').textContent = `Score ${R.score.toLocaleString()}`;
+  $('results').innerHTML = `<table>
+    <tr><td>Perfect</td><td>${c.Perfect}</td></tr><tr><td>Great</td><td>${c.Great}</td></tr><tr><td>Okay</td><td>${c.Okay}</td></tr>
+    <tr><td>Wrong move</td><td>${c.Wrong}</td></tr><tr><td>Missed</td><td>${c.Miss}</td></tr><tr><td>Total cues</td><td>${total}</td></tr>
+    <tr><td>Best combo</td><td>${R.maxCombo}</td></tr><tr><td>Average form</td><td>${avgForm}%</td></tr>
+    <tr><td>Bounce meter avg</td><td>${Math.round((R.bounceSum / Math.max(1, R.bounceN)) * 100)}%</td></tr>
+    <tr><td>Timing offset in use</td><td>${Math.round(syncOffset * 1000)} ms</td></tr></table>`;
+  R = null; showResults();
+}
+
+// ---------------- sync (latency) ----------------
+let SY = null;
+function startSync() {
+  hideMenus(); $('stopBar').classList.remove('hidden');
+  SY = { beats: [], diffs: [] };
+  SY.clock = new BeatClock({ bpm: 80, onBeat: (i, t) => SY && SY.beats.push(t) });
+  SY.clock.start(1.0); mode = 'sync';
+}
+function syncEvent(e) {
+  if (!SY || e.type !== 'punch' || e.kind !== 'jab' && e.kind !== 'cross' || SY.beats.length < 5) return;
+  const ta = perfToAudio(e.tHit);
+  let best = null;
+  for (const b of SY.beats.slice(4)) { const dd = ta - (b + audio.outLatency); if (best === null || Math.abs(dd) < Math.abs(best)) best = dd; }
+  if (best === null || Math.abs(best) > 0.4) return;
+  SY.diffs.push(best); audio.tone(1500, 0.03, 0.1);
+  if (SY.diffs.length >= 8) {
+    SY.clock.stop();
+    syncOffset = median(SY.diffs); localStorage.setItem('ml_box_offset', String(syncOffset));
+    const spread = (Math.max(...SY.diffs) - Math.min(...SY.diffs)) * 500;
+    $('resTitle').textContent = `Punches register ${Math.round(syncOffset * 1000)} ms after the beat`;
+    $('results').innerHTML = `<p>That's the end-to-end delay (camera + tracking + punch detection + your own timing). It's now saved as the timing offset, so rhythm scoring allows for it.</p><p>Spread ±${Math.round(spread)} ms · each: ${SY.diffs.map((x) => Math.round(x * 1000)).join(', ')} ms<br>Phone audio output latency (already subtracted): ${Math.round(audio.outLatency * 1000)} ms</p><p>Rule of thumb: under ~120 ms feels instant, 120–200 ms is playable with the offset, over 250 ms feels laggy.</p>`;
+    SY = null; showResults();
+  }
+}
+
+// ---------------- accuracy test ----------------
+const ACC_LIST = ['jab', 'cross', 'lead hook', 'rear hook', 'lead uppercut', 'rear uppercut'];
+let A = null;
+function startAcc() {
+  hideMenus(); $('stopBar').classList.remove('hidden');
+  const list = []; for (let i = 0; i < 3; i++) list.push(...ACC_LIST);
+  list.sort(() => Math.random() - 0.5);
+  A = { list, i: 0, res: [], t: performance.now() + 1500, ready: false }; mode = 'acc';
+}
+function accTick(now) {
+  if (!A) return;
+  if (!A.ready && now > A.t) { A.ready = true; audio.tone(1200, 0.08, 0.25); }
+  $('msg').textContent = A.ready ? `Throw: ${A.list[A.i].toUpperCase()}  (${A.i + 1}/${A.list.length})` : `Next: ${A.list[A.i].toUpperCase()}`;
+}
+function accEvent(e) {
+  if (!A || !A.ready || e.type !== 'punch') return;
+  const want = A.list[A.i], got = nameOf(e);
+  A.res.push({ want, got, ok: want === got });
+  want === got ? audio.hit() : audio.miss();
+  A.i++; A.ready = false; A.t = performance.now() + 1100;
+  if (A.i >= A.list.length) {
+    const ok = A.res.filter((r) => r.ok).length;
+    const rows = ACC_LIST.map((m) => { const rs = A.res.filter((r) => r.want === m); const c = rs.filter((r) => r.ok).length; const wrong = rs.filter((r) => !r.ok).map((r) => r.got); return `<tr><td>${m}</td><td>${c}/${rs.length}</td><td>${wrong.join(', ') || '—'}</td></tr>`; }).join('');
+    $('resTitle').textContent = `Accuracy: ${ok}/${A.res.length} (${Math.round(ok / A.res.length * 100)}%)`;
+    $('results').innerHTML = `<table><tr><th>Asked for</th><th>Right</th><th>Mistaken for</th></tr>${rows}</table>`;
+    A = null; $('msg').textContent = ''; showResults();
+  }
+}
+
+// ---------------- learn mode ----------------
+const LESSONS = {
+  jab: { text: 'JAB: lead hand. Shoot it straight out at face height, arm fully straight, then snap it straight back to your chin. Rear hand stays up.', key: 'jab' },
+  cross: { text: 'CROSS: rear hand. Pivot your back foot and turn your hips and shoulders as the arm goes straight out. Lead hand stays at your chin.', key: 'cross' },
+  hook: { text: 'HOOK: elbow bent about 90°, arm level like a hook. Swing it around from the side by turning your body, not just the arm. Either hand.', key: 'hook' },
+  uppercut: { text: 'UPPERCUT: dip a little, then drive the fist UP from belly to chin height, elbow bent, palm facing you. Either hand.', key: 'uppercut' },
+  block: { text: 'BLOCK: both fists up against your forehead/temples, forearms vertical in front of your face. Hold it.', key: 'block' },
+  slip: { text: 'SLIP: move your head quickly off to one side (bend at the waist a little), then come back to center.', key: 'slip' },
+  duck: { text: 'DUCK: bend your knees and drop your head straight down, then come back up. Keep your hands up.', key: 'duck' },
+};
+// demo poses: arm = [upper-arm angle, forearm angle] (degrees, 0 = forward/right, 90 = down, -90 = up)
+const GUARD = { f: [70, -80], r: [75, -85], crouch: 0, lean: 0, dip: 0 };
+const DEMO = {
+  jab: { f: [0, 0] }, cross: { r: [0, 0], lean: 0.08 }, hook: { f: [-5, 75], lean: 0.04 },
+  uppercut: { r: [40, -70], dip: 0.06 }, block: { f: [10, -95], r: [15, -95] }, slip: { lean: 0.22 }, duck: { crouch: 0.35 },
+};
+let LN = null;
+function startLesson(k) { hideMenus(); $('stopBar').classList.remove('hidden'); LN = { k, reps: [], t0: performance.now() }; mode = 'learn'; }
+function learnEvent(e) {
+  if (!LN) return;
+  const k = LN.k;
+  if (e.kind !== k) { if (e.type === 'punch') LN.note = `That looked like a ${nameOf(e)}`; return; }
+  if (e.type === 'punch') LN.waiting = e; else { LN.reps.push({ form: 100, tip: 'Good!' }); audio.hit(); checkLessonDone(); }
+}
+function learnFormDone(e) {
+  if (!LN || LN.waiting !== e) return;
+  LN.reps.push({ form: e.form, tip: e.tip }); LN.waiting = null; LN.note = '';
+  e.form >= 70 ? audio.hit() : audio.tone(400, 0.1, 0.15);
+  checkLessonDone();
+}
+function checkLessonDone() {
+  if (LN.reps.length < 5) return;
+  const avg = Math.round(LN.reps.reduce((a, r) => a + r.form, 0) / LN.reps.length);
+  $('resTitle').textContent = `${LN.k.toUpperCase()}: average form ${avg}%`;
+  $('results').innerHTML = `<table>${LN.reps.map((r, i) => `<tr><td>#${i + 1}</td><td>${r.form}%</td><td>${r.tip}</td></tr>`).join('')}</table>`;
+  LN = null; showResults();
+}
+function drawDemo(ctx, x, y, h, k, now) {
+  const ph = ((now / 1000) % 1.6) / 1.6;
+  const amt = ph < 0.15 ? ph / 0.15 : ph < 0.55 ? 1 : ph < 0.7 ? 1 - (ph - 0.55) / 0.15 : 0;
+  const tgt = { ...GUARD, ...DEMO[k] };
+  const lerp = (a, b) => a + (b - a) * amt;
+  const P = { f: [lerp(GUARD.f[0], tgt.f[0]), lerp(GUARD.f[1], tgt.f[1])], r: [lerp(GUARD.r[0], tgt.r[0]), lerp(GUARD.r[1], tgt.r[1])], crouch: lerp(0, tgt.crouch), lean: lerp(0, tgt.lean), dip: lerp(0, tgt.dip) };
+  if (k === 'uppercut') P.dip = ph < 0.15 ? 0.06 * (ph / 0.15) : 0; // dip, then drive up
+  const leg = h * 0.42 * (1 - P.crouch), torso = h * 0.33, head = h * 0.11, U = h * 0.17, F = h * 0.16;
+  const footY = y + h, hipY = footY - leg + P.dip * h, shX = x + P.lean * h, shY = hipY - torso;
+  ctx.lineCap = 'round'; ctx.lineWidth = h * 0.045;
+  const ln = (c, x1, y1, x2, y2) => { ctx.strokeStyle = c; ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke(); };
+  const arm = (c, sx, sy, [a1, a2]) => { const r = Math.PI / 180; const ex = sx + Math.cos(a1 * r) * U, ey = sy + Math.sin(a1 * r) * U; ln(c, sx, sy, ex, ey); ln(c, ex, ey, ex + Math.cos(a2 * r) * F, ey + Math.sin(a2 * r) * F); ctx.fillStyle = c; ctx.beginPath(); ctx.arc(ex + Math.cos(a2 * r) * F, ey + Math.sin(a2 * r) * F, h * 0.035, 0, 7); ctx.fill(); };
+  arm('#8a7a66', shX - h * 0.04, shY, P.r);
+  ln('#ffe9c7', x - h * 0.08, footY, x, hipY); ln('#ffe9c7', x + h * 0.12, footY, x, hipY);
+  ln('#ffe9c7', x, hipY, shX, shY);
+  ctx.fillStyle = '#ffe9c7'; ctx.beginPath(); ctx.arc(shX + h * 0.02, shY - head * 1.2, head, 0, 7); ctx.fill();
+  arm('#ffe9c7', shX + h * 0.03, shY, P.f);
+  ctx.fillStyle = '#aab'; ctx.font = `600 ${Math.round(h * 0.06)}px system-ui`; ctx.fillText('side view · coach faces right', x - h * 0.35, footY + h * 0.1);
+}
+
+// ---------------- events ----------------
+function onEvent(e) {
+  if (e.type === 'formdone') { learnFormDone(e.ref); return; }
+  flashT[e.kind] = performance.now();
+  if (e.type === 'punch') lastPunch = e;
+  rhythmEvent(e); syncEvent(e); accEvent(e); learnEvent(e);
+}
+function onFrame(f) {
+  frame = f;
+  if (mode === 'calibrate') {
+    const b = cal.feed(f);
+    $('msg').textContent = cal.msg;
+    if (b) { boxer.reset(); boxer.setBase(b); mode = 'free'; $('msg').textContent = ''; $('menu').classList.remove('hidden'); audio.tone(880, 0.12); }
+  } else {
+    for (const e of boxer.update(f)) onEvent(e);
+  }
+  hf.update(f);
+  const d = boxer.dbg; const fx = (v, n = 2) => (v == null ? '–' : v.toFixed(n));
+  $('stats').textContent = statsText(f, tracker) + (f.lm ? '' : ' · NO PERSON');
+  $('dbg').textContent = boxer.base ? `wrist speed L ${fx(d.v0, 1)} R ${fx(d.v1, 1)} m/s · head side ${fx(d.hx)} down ${fx(d.hy)} · bounce ${fx(boxer.bounce)}` : '';
+}
+
+// ---------------- drawing ----------------
+let lastDraw = performance.now();
+function draw() {
+  const now = performance.now(); const dt = Math.min(0.05, (now - lastDraw) / 1000); lastDraw = now;
+  const { ctx, w: W, h: H } = fitCanvas(canvas);
+  ctx.fillStyle = '#14171c'; ctx.fillRect(0, 0, W, H);
+  const landscape = W > H;
+  const camRect = landscape ? { x: 0, y: 60, w: W * 0.55, h: H - 140 } : { x: 0, y: 70, w: W, h: H * 0.45 };
+  const info = landscape ? { x: W * 0.56, y: 70, w: W * 0.43, h: H - 150 } : { x: 10, y: 70 + H * 0.46, w: W - 20, h: H * 0.54 - 150 };
+  const cam = drawCamera(ctx, video, camRect, 1);
+  drawSkeleton(ctx, frame, cam);
+  updateChips();
+  rhythmTick(dt); accTick(now);
+  ctx.textBaseline = 'top';
+  const fs = Math.max(14, Math.min(W, H) * 0.035);
+  let y = info.y;
+  if (mode === 'rhythm' && R) {
+    // score & meters
+    ctx.fillStyle = '#fff'; ctx.font = `800 ${fs * 1.6}px system-ui`; ctx.fillText(R.score.toLocaleString(), info.x, y);
+    ctx.font = `700 ${fs}px system-ui`; ctx.fillText(`Combo ${R.combo}`, info.x + info.w * 0.6, y + 6); y += fs * 2.2;
+    ctx.fillStyle = '#333'; ctx.fillRect(info.x, y, info.w, fs * 0.7); ctx.fillStyle = R.meter > 0.5 ? '#19c37d' : '#ffb84d'; ctx.fillRect(info.x, y, info.w * R.meter, fs * 0.7);
+    ctx.fillStyle = '#fff'; ctx.font = `600 ${fs * 0.6}px system-ui`; ctx.fillText('BOUNCE — keep moving your feet', info.x + 6, y + 1); y += fs * 1.3;
+    // cue track
+    const trackY = y + fs * 0.5, trackH = fs * 3, hitX = info.x + fs * 1.5;
+    ctx.fillStyle = '#222831'; ctx.fillRect(info.x, trackY, info.w, trackH);
+    const nowA = audio.ctx.currentTime, spb = 60 / bpm, span = spb * 4;
+    // beat lines
+    ctx.fillStyle = '#ffffff22';
+    for (let i = Math.max(0, R.clock.next - 6); i < R.clock.next + 8; i++) { const dx = (R.clock.beatTime(i) + audio.outLatency - nowA) / span; if (dx < -0.1 || dx > 1) continue; ctx.fillRect(hitX + dx * (info.w - fs * 2), trackY, 2, trackH); }
+    for (const c of R.cues) {
+      const dx = (R.clock.beatTime(c.beat) + audio.outLatency - nowA) / span; if (dx < -0.15 || dx > 1) continue;
+      const cx = hitX + dx * (info.w - fs * 2);
+      ctx.globalAlpha = c.judged ? 0.25 : 1; ctx.fillStyle = COLORS[c.kind];
+      ctx.fillRect(cx - fs * 1.4, trackY + 6, fs * 2.8, trackH - 12);
+      ctx.fillStyle = '#000'; ctx.font = `800 ${fs * 0.62}px system-ui`; ctx.textAlign = 'center'; ctx.fillText(c.kind.toUpperCase(), cx, trackY + trackH / 2 - fs * 0.3); ctx.textAlign = 'left';
+      ctx.globalAlpha = 1;
+    }
+    ctx.fillStyle = '#fff'; ctx.fillRect(hitX - 2, trackY - 4, 4, trackH + 8);
+    y = trackY + trackH + fs;
+    if (R.clock.next < 8) { ctx.fillStyle = '#ffd23f'; ctx.font = `800 ${fs * 1.2}px system-ui`; ctx.fillText('Count-in… hit each move as it reaches the white line', info.x, y); y += fs * 1.6; }
+    if (R.lastJ && now - R.lastJ.t < 900) { ctx.fillStyle = R.lastJ.color; ctx.font = `800 ${fs * 1.3}px system-ui`; ctx.fillText(R.lastJ.text, info.x, y); }
+    y += fs * 1.8;
+  } else if (mode === 'learn' && LN) {
+    ctx.fillStyle = '#fff'; ctx.font = `800 ${fs * 1.3}px system-ui`; ctx.fillText(`Learn: ${LN.k.toUpperCase()}  (${LN.reps.length}/5)`, info.x, y); y += fs * 1.8;
+    ctx.font = `500 ${fs * 0.85}px system-ui`; y = wrap(ctx, LESSONS[LN.k].text, info.x, y, info.w, fs * 1.15);
+    const dh = Math.min(info.h * 0.45, info.w * 0.6);
+    drawDemo(ctx, info.x + info.w * 0.35, y + fs * 0.6, dh, LN.k, now); y += dh + fs * 1.6;
+    const r = LN.reps[LN.reps.length - 1];
+    if (LN.note) { ctx.fillStyle = '#ffb84d'; ctx.font = `700 ${fs}px system-ui`; ctx.fillText(LN.note, info.x, y); y += fs * 1.4; }
+    if (r) { ctx.fillStyle = r.form >= 70 ? '#19c37d' : '#ffb84d'; ctx.font = `800 ${fs * 1.1}px system-ui`; ctx.fillText(`Form ${r.form}% · ${r.tip}`, info.x, y); y += fs * 1.6; }
+  } else if (mode === 'sync' && SY) {
+    ctx.fillStyle = '#fff'; ctx.font = `800 ${fs * 1.3}px system-ui`;
+    ctx.fillText(SY.beats.length < 5 ? 'Listen to the count-in…' : `JAB on every beat (${SY.diffs.length}/8)`, info.x, y); y += fs * 2;
+  }
+  if (mode === 'free' || mode === 'acc' || mode === 'learn') {
+    if (mode === 'free') { ctx.fillStyle = '#aab'; ctx.font = `500 ${fs * 0.8}px system-ui`; y = wrap(ctx, `Free practice: throw anything. Stance: ${southpaw ? 'southpaw (right lead)' : 'orthodox (left lead)'}. Timing offset ${Math.round(syncOffset * 1000)} ms.`, info.x, y, info.w, fs * 1.05) + fs * 0.5; }
+    if (lastPunch) {
+      const p = lastPunch;
+      ctx.fillStyle = COLORS[p.kind]; ctx.font = `800 ${fs * 1.8}px system-ui`; ctx.fillText(nameOf(p).toUpperCase(), info.x, y); y += fs * 2.2;
+      ctx.fillStyle = '#fff'; ctx.font = `700 ${fs}px system-ui`; ctx.fillText(`Form ${p.form}%${p.final ? '' : ' …'} · ${p.tip}`, info.x, y); y += fs * 1.4;
+      const d = p.dbg;
+      ctx.fillStyle = '#89a'; ctx.font = `500 ${fs * 0.7}px ui-monospace, monospace`;
+      y = wrap(ctx, `elbow ${d.elbow.toFixed(0)}° · reach ${(d.ext * 100).toFixed(0)}% · up ${d.up.toFixed(2)} fwd ${d.fwd.toFixed(2)} side ${d.side.toFixed(2)} m · body turn ${d.rot.toFixed(0)}° · speed ${d.peakV.toFixed(1)} m/s · parts ${Object.entries(p.parts).map(([k, v]) => k + ' ' + Math.round(v * 100)).join(' ')}${p.retMs ? ` · back to guard ${Math.round(p.retMs)}ms` : ''}`, info.x, y, info.w, fs * 0.9);
+    }
+  }
+  requestAnimationFrame(draw);
+}
+function wrap(ctx, text, x, y, maxW, lh) {
+  const words = text.split(' '); let line = '';
+  for (const w of words) { const t = line ? line + ' ' + w : w; if (ctx.measureText(t).width > maxW && line) { ctx.fillText(line, x, y); y += lh; line = w; } else line = t; }
+  if (line) { ctx.fillText(line, x, y); y += lh; }
+  return y;
+}
+
+// ---------------- UI ----------------
+function hideMenus() { for (const id of ['menu', 'learnMenu', 'stopBar', 'resPanel']) $(id).classList.add('hidden'); }
+function showResults() { hideMenus(); mode = 'results'; $('resPanel').classList.remove('hidden'); $('msg').textContent = ''; }
+function backToFree() { hideMenus(); mode = 'free'; $('menu').classList.remove('hidden'); $('msg').textContent = ''; }
+const stanceLabel = () => `Stance: ${southpaw ? 'Southpaw (right foot forward)' : 'Orthodox (left foot forward)'}`;
+$('stanceBtn').textContent = stanceLabel();
+$('stanceBtn').onclick = () => { southpaw = !southpaw; boxCfg.southpaw = southpaw; localStorage.setItem('ml_southpaw', southpaw ? '1' : '0'); $('stanceBtn').textContent = stanceLabel(); };
+$('b-bpm').textContent = `${bpm} BPM`;
+$('b-bpm').onclick = () => { bpm = bpm === 80 ? 100 : bpm === 100 ? 120 : 80; localStorage.setItem('ml_bpm', String(bpm)); $('b-bpm').textContent = `${bpm} BPM`; };
+$('sens').value = settings.sens; $('sensv').textContent = settings.sens.toFixed(2);
+$('sens').oninput = (e) => { settings.sens = parseFloat(e.target.value); $('sensv').textContent = settings.sens.toFixed(2); };
+$('b-rhythm').onclick = startRhythm;
+$('b-learn').onclick = () => { hideMenus(); $('learnMenu').classList.remove('hidden'); };
+$('l-back').onclick = backToFree;
+for (const k of Object.keys(LESSONS)) $('l-' + k).onclick = () => startLesson(k);
+$('b-acc').onclick = startAcc;
+$('b-sync').onclick = startSync;
+$('b-cal').onclick = () => { hideMenus(); mode = 'calibrate'; cal.start(false); };
+$('b-stop').onclick = () => { if (R) R.clock.stop(); if (SY) SY.clock.stop(); R = SY = A = LN = null; backToFree(); };
+$('b-close').onclick = backToFree;
+$('go').onclick = async () => {
+  audio.ensure(); keepAwake();
+  $('go').disabled = true;
+  tracker = new PoseTracker({ video, onFrame, onStatus: (s) => ($('msg').textContent = s) });
+  try { await tracker.start(); $('startPanel').classList.add('hidden'); cal.start(false); requestAnimationFrame(draw); }
+  catch (e) { $('msg').textContent = 'Error: ' + e.message; $('go').disabled = false; console.error(e); }
+};
+</script>
+</body>
+</html>
