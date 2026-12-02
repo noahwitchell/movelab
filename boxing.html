@@ -16,7 +16,7 @@
   <div class="stats" id="stats">—</div>
   <span class="chip" id="c-jab">JAB</span><span class="chip" id="c-cross">CROSS</span><span class="chip" id="c-hook">HOOK</span>
   <span class="chip" id="c-uppercut">UPPERCUT</span><span class="chip" id="c-block">BLOCK</span><span class="chip" id="c-slip">SLIP</span><span class="chip" id="c-duck">DUCK</span>
-  <div class="stats" id="dbg"></div>
+  <div class="stats" id="dbgline"></div>
 </div>
 <div class="msg" id="msg"></div>
 
@@ -24,7 +24,8 @@
   <div class="big">Boxing rhythm</div>
   <p>Prop the phone up at about chest height, step back until you're in view from head to at least the knees.<br>Stand in a boxing stance, turned slightly (lead foot forward), hands up by your chin.</p>
   <div class="row"><button class="alt" id="stanceBtn">Stance: Orthodox (left foot forward)</button></div>
-  <div class="row" style="margin-top:12px"><button id="go">Tap to start camera</button></div>
+  <div class="row" style="margin-top:12px"><button id="go">Tap to start camera</button>
+  <p id="startStatus" style="min-height:1.4em;font-weight:700"></p></div>
 </div>
 
 <div class="panel bottom hidden" id="menu">
@@ -275,7 +276,7 @@ function onFrame(f) {
   hf.update(f);
   const d = boxer.dbg; const fx = (v, n = 2) => (v == null ? '–' : v.toFixed(n));
   $('stats').textContent = statsText(f, tracker) + (f.lm ? '' : ' · NO PERSON');
-  $('dbg').textContent = boxer.base ? `wrist speed L ${fx(d.v0, 1)} R ${fx(d.v1, 1)} m/s · head side ${fx(d.hx)} down ${fx(d.hy)} · bounce ${fx(boxer.bounce)}` : '';
+  $('dbgline').textContent = boxer.base ? `wrist speed L ${fx(d.v0, 1)} R ${fx(d.v1, 1)} m/s · head side ${fx(d.hx)} down ${fx(d.hy)} · bounce ${fx(boxer.bounce)}` : '';
 }
 
 // ---------------- drawing ----------------
@@ -375,9 +376,9 @@ $('b-close').onclick = backToFree;
 $('go').onclick = async () => {
   audio.ensure(); keepAwake();
   $('go').disabled = true;
-  tracker = new PoseTracker({ video, onFrame, onStatus: (s) => ($('msg').textContent = s) });
+  tracker = new PoseTracker({ video, onFrame, onStatus: (s) => { $('startStatus').style.color = '#9cf'; $('startStatus').textContent = s; } });
   try { await tracker.start(); $('startPanel').classList.add('hidden'); cal.start(false); requestAnimationFrame(draw); }
-  catch (e) { $('msg').textContent = 'Error: ' + e.message; $('go').disabled = false; console.error(e); }
+  catch (e) { $('startStatus').style.color = '#ff6b6b'; $('startStatus').textContent = 'Error: ' + e.message; $('go').disabled = false; console.error(e); }
 };
 </script>
 </body>

@@ -17,7 +17,7 @@
   <span class="chip" id="c-run">RUN</span><span class="chip" id="c-climb">CLIMB</span><span class="chip" id="c-jump">JUMP</span>
   <span class="chip" id="c-duck">DUCK</span><span class="chip" id="c-left">◀ LEFT</span><span class="chip" id="c-right">RIGHT ▶</span>
   <span class="chip" id="c-chop">CHOP</span><span class="chip" id="c-swing">SWING</span><span class="chip" id="c-glide">GLIDE</span>
-  <div class="stats" id="dbg"></div>
+  <div class="stats" id="dbgline"></div>
 </div>
 <div class="msg" id="msg"></div>
 
@@ -25,6 +25,7 @@
   <div class="big">Platformer moves</div>
   <p>Prop the phone up, step back until your whole body is in view.<br>Jog in place to run · reach hand over hand to climb · jump · squat to duck · lean or step left/right · karate chop · sideways swing · arms straight out to glide.</p>
   <button id="go">Tap to start camera</button>
+  <p id="startStatus" style="min-height:1.4em;font-weight:700"></p>
 </div>
 
 <div class="panel bottom hidden" id="menu">
@@ -246,7 +247,7 @@ function onFrame(f) {
   hf.update(f);
   const d = moves.dbg; const fx = (v) => (v == null ? '–' : v.toFixed(2));
   $('stats').textContent = statsText(f, tracker) + (f.lm ? '' : ' · NO PERSON');
-  $('dbg').textContent = moves.base ? `rise ${fx(d.rise)} drop ${fx(d.drop)} knees ${d.lift ? d.lift.map(fx).join('/') : ''} hands-up ${d.up ? d.up.map(fx).join('/') : ''} side ${fx(d.dx)} wrist v ${d.v ? d.v.map((v) => v.map((x) => x.toFixed(1)).join(',')).join(' | ') : ''}` : '';
+  $('dbgline').textContent = moves.base ? `rise ${fx(d.rise)} drop ${fx(d.drop)} knees ${d.lift ? d.lift.map(fx).join('/') : ''} hands-up ${d.up ? d.up.map(fx).join('/') : ''} side ${fx(d.dx)} wrist v ${d.v ? d.v.map((v) => v.map((x) => x.toFixed(1)).join(',')).join(' | ') : ''}` : '';
 }
 
 function draw() {
@@ -277,13 +278,13 @@ $('b-close').onclick = () => { $('resPanel').classList.add('hidden'); $('menu').
 $('go').onclick = async () => {
   audio.ensure(); keepAwake();
   $('go').disabled = true;
-  tracker = new PoseTracker({ video, onFrame, onStatus: (s) => ($('msg').textContent = s) });
+  tracker = new PoseTracker({ video, onFrame, onStatus: (s) => { $('startStatus').style.color = '#9cf'; $('startStatus').textContent = s; } });
   try {
     await tracker.start();
     $('startPanel').classList.add('hidden');
     cal.start(true);
     requestAnimationFrame(draw);
-  } catch (e) { $('msg').textContent = 'Error: ' + e.message; $('go').disabled = false; console.error(e); }
+  } catch (e) { $('startStatus').style.color = '#ff6b6b'; $('startStatus').textContent = 'Error: ' + e.message; $('go').disabled = false; console.error(e); }
 };
 </script>
 </body>
