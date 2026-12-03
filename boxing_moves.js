@@ -1,4 +1,4 @@
-import { L, vis, settings, dist3, sub3, angle3 } from './common.js?v=3';
+import { L, vis, settings, dist3, sub3, angle3 } from './common.js?v=4';
 
 export const boxCfg = { southpaw: false };
 const LEAD = () => (boxCfg.southpaw ? 1 : 0); // 0 = your left hand, 1 = your right hand

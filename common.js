@@ -3,7 +3,7 @@
 //   y: 0 = top of camera image, 1 = bottom.   x: 0..aspect (left..right as you see it on screen).
 // World landmarks (f.w) are MediaPipe's 3D estimate in meters, hip-centered, x mirrored, y down, z toward camera = negative.
 
-export const BUILD = 'build 3';
+export const BUILD = 'build 4';
 const MP_VER = '0.10.14';
 const MP_URL = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VER}`;
 const MODEL_URL = (m) =>
@@ -121,13 +121,14 @@ export class PoseTracker {
 
 // ---------- drawing ----------
 // Draw the mirrored camera image into rect (contain-fit). Returns a mapper from landmark coords to canvas pixels.
-export function drawCamera(ctx, video, rect, alpha = 1) {
+export function drawCamera(ctx, video, rect, alpha = 1, fit = 'contain') {
   const vw = video.videoWidth, vh = video.videoHeight;
   if (!vw) return null;
-  const s = Math.min(rect.w / vw, rect.h / vh);
+  const s = fit === 'cover' ? Math.max(rect.w / vw, rect.h / vh) : Math.min(rect.w / vw, rect.h / vh);
   const dw = vw * s, dh = vh * s;
   const ox = rect.x + (rect.w - dw) / 2, oy = rect.y + (rect.h - dh) / 2;
   ctx.save();
+  ctx.beginPath(); ctx.rect(rect.x, rect.y, rect.w, rect.h); ctx.clip();
   ctx.globalAlpha = alpha;
   ctx.translate(ox + dw, oy); ctx.scale(-1, 1);
   ctx.drawImage(video, 0, 0, dw, dh);
@@ -330,5 +331,5 @@ export async function keepAwake() {
 export function statsText(f, tracker) {
   if (!f) return '';
   const age = f.frameAge != null ? ` · frame age ${f.frameAge.toFixed(0)}ms` : '';
-  return `${BUILD} · ${f.fps.toFixed(0)} fps · tracker ${f.inferMs.toFixed(0)}ms${age} · ${tracker.delegate || ''} ${settings.model} · ${f.vw}×${f.vh}`;
+  return `${BUILD} · ${f.fps.toFixed(0)} fps · tracker ${f.inferMs.toFixed(0)}ms${age} · ${(tracker && tracker.delegate) || ''} ${settings.model} · ${f.vw}×${f.vh}`;
 }

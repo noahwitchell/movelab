@@ -1,4 +1,4 @@
-import { L, mid, vis, settings } from './common.js?v=3';
+import { L, mid, vis, settings } from './common.js?v=4';
 
 // ---------------- move detection ----------------
 export class Moves {

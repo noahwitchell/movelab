@@ -120,3 +120,51 @@ const bscen = {
   'duck': (s) => { const k = bell((s - 0.4) / 0.7); return { W: guard(), off: { x: 0, y: 0.3 * k } }; },
 };
 for (const [name, fn] of Object.entries(bscen)) { const b = newBoxer(); console.log(`  ${name.padEnd(26)} → ${summarize(run(b, 2.0, fn, t))}`); t += 5000; }
+
+// ---------------- target punch (fist tracker) ----------------
+// uses a perspective camera so a fist really looks bigger as it comes toward the lens
+const { FistTracker } = await import('../punch_moves.js?v=3');
+console.log('\nTARGET PUNCH (fist tracker, camera 1.1 m away)');
+const D = 1.1, F = 0.55;
+function withHands(W) {
+  const out = W.map((p) => ({ ...p }));
+  for (const [wr, el, pk, ix] of [[L.LWR, L.LEL, 17, 19], [L.RWR, L.REL, 18, 20]]) {
+    const a = out[wr], e = out[el]; const d = { x: a.x - e.x, y: a.y - e.y, z: a.z - e.z }; const n = Math.hypot(d.x, d.y, d.z) || 1;
+    const kn = { x: a.x + d.x / n * 0.08, y: a.y + d.y / n * 0.08, z: a.z + d.z / n * 0.08 };
+    out[pk] = { x: kn.x + 0.035, y: kn.y, z: kn.z }; out[ix] = { x: kn.x - 0.035, y: kn.y, z: kn.z };
+  }
+  return out;
+}
+function frameP(t, W0) {
+  const W = withHands(W0);
+  const w = W.map((p) => ({ x: p.x, y: p.y, z: p.z, v: 1 }));
+  const lm = W.map((p) => { const k = F / (D + p.z); return { x: ASPECT / 2 + p.x * k, y: 0.45 + (p.y + 0.5) * k, z: 0, v: 1 }; });
+  const sm = { x: (lm[11].x + lm[12].x) / 2, y: (lm[11].y + lm[12].y) / 2 }, hm = { x: (lm[23].x + lm[24].x) / 2, y: (lm[23].y + lm[24].y) / 2 };
+  return { t, lm, w, T: Math.hypot(sm.x - hm.x, sm.y - hm.y), fps: FPS, aspect: ASPECT };
+}
+function newFists() { const ft = new FistTracker(); ft.setBase(Array.from({ length: 20 }, (_, i) => frameP(i * 33, guard()))); return ft; }
+function runF(ft, dur, poseAt, t0) {
+  const out = []; let maxR = [0, 0];
+  for (let i = 0; i < dur * FPS; i++) { const s = i / FPS; for (const e of ft.update(frameP(t0 + s * 1000, poseAt(s)))) out.push(e); maxR = maxR.map((m, k) => Math.max(m, ft.h[k].R)); }
+  return { out, maxR };
+}
+const P = (hand, wrist, elbow, dur = 0.12) => (s) => {
+  const G0 = guard(), G1 = guard(); G1[hand ? L.RWR : L.LWR] = wrist; G1[hand ? L.REL : L.LEL] = elbow;
+  const k = s < 0.5 ? 0 : s < 0.5 + dur ? (s - 0.5) / dur : s < 0.75 + dur ? 1 : s < 0.95 + dur ? 1 - (s - 0.75 - dur) / 0.2 : 0;
+  return lerpP(G0, G1, k);
+};
+const fscen = {
+  'guard, still': () => guard(),
+  'guard, bouncing + small moves': (s) => { const W = guard(); W[L.LWR] = { ...W[L.LWR], x: W[L.LWR].x + 0.04 * Math.sin(s * 7), y: W[L.LWR].y + 0.04 * Math.cos(s * 5) }; return W; },
+  'left straight at camera': P(0, { x: -0.1, y: -0.52, z: -0.6 }, { x: -0.15, y: -0.51, z: -0.3 }),
+  'right punch up-right': P(1, { x: 0.45, y: -0.85, z: -0.4 }, { x: 0.3, y: -0.65, z: -0.2 }),
+  'left punch low-left': P(0, { x: -0.45, y: -0.25, z: -0.42 }, { x: -0.3, y: -0.35, z: -0.2 }),
+  'right slow reach (0.8 s, not a punch)': P(1, { x: 0.05, y: -0.52, z: -0.6 }, { x: 0.1, y: -0.51, z: -0.3 }, 0.8),
+  'right slower punch (0.25 s)': P(1, { x: 0.05, y: -0.52, z: -0.6 }, { x: 0.1, y: -0.51, z: -0.3 }, 0.25),
+  'left half-reach (stops short)': P(0, { x: -0.12, y: -0.55, z: -0.36 }, { x: -0.2, y: -0.45, z: -0.2 }),
+};
+for (const [name, fn] of Object.entries(fscen)) {
+  const ft = newFists(); const { out, maxR } = runF(ft, 2.2, fn, t); t += 5000;
+  const desc = out.map((e) => { const u = (e.pos.x - ft.anchor.x) / ft.anchor.SW, v = (e.pos.y - ft.anchor.y) / ft.anchor.SW; return `${'LR'[e.hand]} punch at (${u.toFixed(2)}, ${v.toFixed(2)}) reach ${e.R.toFixed(2)}`; });
+  console.log(`  ${name.padEnd(38)} → ${desc.join('; ') || '(nothing)'}   [peak reach L ${maxR[0].toFixed(2)} R ${maxR[1].toFixed(2)}]`);
+}

@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="manifest" href="manifest.json">
+<title>MoveLab · Target punch</title>
+<link rel="stylesheet" href="style.css?v=4">
+<style>
+  .score { position: fixed; left: 10px; top: 84px; z-index: 5; font: 800 28px system-ui; text-shadow: 0 2px 6px #000; pointer-events: none; }
+  .score small { display: block; font-size: 15px; font-weight: 700; color: #cde; }
+  #b-stop { position: fixed; right: 8px; top: 84px; z-index: 9; }
+</style>
+</head>
+<body>
+<video id="cam" playsinline muted autoplay></video>
+<canvas id="game"></canvas>
+<a class="back" href="index.html?v=4">← MoveLab</a>
+<div class="hud"><div class="stats" id="stats">—</div><div class="stats" id="dbgline"></div></div>
+<div class="score" id="score"></div>
+<div class="msg" id="msg"></div>
+<button class="alt small hidden" id="b-stop" style="display:none">Stop</button>
+
+<div class="panel center" id="startPanel">
+  <div class="big">Target punch</div>
+  <p>Prop the phone up at about face height and stand 3–4 ft away, so your head, shoulders and both arms are in view.<br>
+  Punch toward the camera so your fist lands on the targets. Blue = left hand, red = right hand, yellow = either, black ✕ = don't hit.</p>
+  <button id="go">Tap to start camera</button>
+  <p id="startStatus" style="min-height:1.4em;font-weight:700"></p>
+</div>
+
+<div class="panel bottom hidden" id="menu">
+  <button data-dwell id="b-pop">Pop-up</button>
+  <button data-dwell id="b-beat">On the beat</button>
+  <button data-dwell id="b-spar">Sparring</button>
+  <button data-dwell class="alt" id="b-sync">Sync timing</button>
+  <button data-dwell class="alt small" id="b-cal">Recalibrate</button>
+  <label class="sl">Punch sensitivity <input type="range" id="sens" min="0.6" max="1.4" step="0.05"> <span id="sensv"></span></label>
+  <label class="sl">Target spread <input type="range" id="spread" min="0.6" max="1.6" step="0.05"> <span id="spreadv"></span></label>
+</div>
+
+<div class="panel center hidden" id="resPanel">
+  <div class="big" id="resTitle">Results</div>
+  <div class="results" id="results"></div>
+  <div class="row"><button data-dwell id="b-close">OK</button></div>
+</div>
+
+<script type="module">
+import { BUILD, PoseTracker, L, mid, vis, settings, drawCamera, drawSkeleton, averageFrames, HandsFree, fitCanvas, keepAwake, statsText, audio, BeatClock, perfToAudio, median } from './common.js?v=4';
+import { FistTracker } from './punch_moves.js?v=4';
+
+const $ = (id) => document.getElementById(id);
+$('startStatus').textContent = BUILD;
+const video = $('cam'), canvas = $('game');
+let frame = null, tracker, cam = null;
+const fists = new FistTracker();
+const hf = new HandsFree();
+let mode = 'calibrate'; // calibrate | practice | pop | beat | spar | sync | results
+let spread = parseFloat(localStorage.getItem('ml_spread') || '1');
+let offset = parseFloat(localStorage.getItem('ml_punch_offset') || '0.12'); // seconds between the beat and when a punch registers
+const COL = { 0: '#3d8bff', 1: '#ff4d4d', any: '#ffd23f', bomb: '#222' };
+const fx = []; // hit effects
+
+// ---------------- calibration: hands up in a guard, hold still ----------------
+let calib = null;
+function startCalib() { calib = { t0: performance.now(), frames: [] }; mode = 'calibrate'; hideAll(); }
+function calibFeed(f) {
+  const ok = f.lm && [L.NOSE, L.LSH, L.RSH, L.LWR, L.RWR, 17, 18, 19, 20].every((i) => vis(f.lm[i], 0.4));
+  if (!ok) { calib.t0 = performance.now(); calib.frames = []; $('msg').textContent = 'Get your head, shoulders and both fists in view\n(about 3–4 ft back)'; return; }
+  const el = (performance.now() - calib.t0) / 1000;
+  if (el < 2) { $('msg').textContent = `Hands up by your chin like a boxer\nhold still… ${Math.ceil(2 - el)}`; return; }
+  calib.frames.push(f);
+  if (calib.frames.length >= 20) {
+    fists.reset(); fists.setBase(calib.frames); calib = null;
+    $('msg').textContent = ''; audio.tone(880, 0.12);
+    startPractice();
+  }
+}
+
+// ---------------- targets ----------------
+let targets = [];
+let G = null; // current game state
+function newTarget(opts = {}) {
+  // pick a spot in an oval around your head and upper chest, not on top of another target
+  let u, v, tries = 0;
+  const R0 = 0.32;
+  // must land fully on screen (a tall phone screen crops the camera's sides), clear of the score and menu
+  const onScreen = (u, v) => {
+    if (!cam || !frame) return true;
+    const P = cam.map(fists.toLm(u, v)), rp = R0 * fists.anchor.SW * cam.h;
+    const bottom = $('menu').classList.contains('hidden') ? 20 : $('menu').offsetHeight + 10;
+    return P.x - rp > 8 && P.x + rp < innerWidth - 8 && P.y - rp > 140 && P.y + rp < innerHeight - bottom;
+  };
+  do {
+    const a = Math.random() * Math.PI * 2, r = Math.sqrt(Math.random());
+    u = Math.cos(a) * r * 1.5 * spread; v = Math.sin(a) * r * 1.05 * spread + 0.15;
+    tries++;
+  } while (tries < 60 && (targets.some((t) => Math.hypot(t.u - u, t.v - v) < 0.7) || !onScreen(u, v)));
+  let kind = opts.kind;
+  if (!kind) { const r = Math.random(); kind = r < 0.45 ? 'any' : r < 0.9 ? (u < 0 ? 0 : 1) : 'bomb'; }
+  if (kind === 0 && u > 0.6 && onScreen(-u, v)) u = -u; if (kind === 1 && u < -0.6 && onScreen(-u, v)) u = -u; // keep hand-colored targets on that hand's side
+  const t = { u, v, kind, r: R0, born: performance.now(), life: opts.life || 1800, hitAt: opts.hitAt ?? null };
+  targets.push(t); return t;
+}
+
+function onPunch(e) {
+  const now = performance.now();
+  // punching a menu button presses it
+  if (cam && (mode === 'practice' || mode === 'results')) {
+    const p = cam.map(e.pos);
+    for (const el of document.querySelectorAll('[data-dwell]')) {
+      if (!el.offsetParent) continue;
+      const r = el.getBoundingClientRect();
+      if (p.x >= r.left && p.x <= r.right && p.y >= r.top && p.y <= r.bottom) { audio.tone(600, 0.05, 0.2); el.click(); return; }
+    }
+  }
+  if (mode === 'sync') return syncPunch(e);
+  // closest target the fist landed on
+  let best = null;
+  for (const t of targets) {
+    if (t.done) continue;
+    const d = fists.dist(e.pos, fists.toLm(t.u, t.v));
+    if (d < t.r && (!best || d < best.d)) best = { t, d };
+  }
+  if (!best) { fx.push({ pos: e.pos, t: now, text: '', color: '#fff', kind: 'whiff' }); if (G) G.whiffs++; return; }
+  const t = best.t; t.done = true;
+  if (t.kind === 'bomb') {
+    if (G) { G.score = Math.max(0, G.score - 200); G.combo = 0; G.bombs++; }
+    fx.push({ pos: fists.toLm(t.u, t.v), t: now, text: '-200 ✕', color: '#ff4d4d' }); audio.miss(); return;
+  }
+  if (t.kind !== 'any' && t.kind !== e.hand) {
+    if (G) { G.combo = 0; G.wrong++; }
+    fx.push({ pos: fists.toLm(t.u, t.v), t: now, text: 'Wrong hand', color: '#ffb84d' }); audio.tone(300, 0.1, 0.2); return;
+  }
+  const acc = 1 - best.d / t.r; // 1 = dead center
+  let pts = 100 + Math.round(acc * 100), label = acc > 0.7 ? 'Bullseye!' : acc > 0.4 ? 'Good' : 'Hit';
+  if (t.hitAt != null) { // beat mode: timing on top of aim
+    const dd = perfToAudio(e.t) - (t.hitAt + audio.outLatency + offset);
+    const a = Math.abs(dd);
+    const j = a < 0.08 ? 'Perfect' : a < 0.16 ? 'Great' : a < 0.3 ? 'Okay' : 'Off-beat';
+    pts = Math.round(pts * { Perfect: 2, Great: 1.5, Okay: 1, 'Off-beat': 0.5 }[j]);
+    label = `${j} ${dd > 0 ? '+' : ''}${Math.round(dd * 1000)}ms`;
+    if (G) { G.timing.push(dd * 1000); G.judg[j] = (G.judg[j] || 0) + 1; }
+  } else if (G) { G.react.push(e.t - t.born); }
+  if (G) {
+    G.combo++; G.maxCombo = Math.max(G.maxCombo, G.combo); G.hits++; G.acc.push(acc);
+    pts = Math.round(pts * Math.min(3, 1 + Math.floor(G.combo / 5) * 0.5)); G.score += pts;
+  }
+  fx.push({ pos: fists.toLm(t.u, t.v), t: now, text: `${label} +${pts}`, color: COL[t.kind], burst: true });
+  audio.tone(500 + acc * 700, 0.07, 0.25); audio.noise(0, 0.08, 0.3, 2000);
+  if (mode === 'practice') setTimeout(() => { if (mode === 'practice') { targets = targets.filter((x) => !x.done); newTarget({ kind: 'any', life: 1e9 }); } }, 500);
+}
+
+// ---------------- modes ----------------
+function newGame(kind) {
+  G = { kind, score: 0, combo: 0, maxCombo: 0, hits: 0, misses: 0, wrong: 0, bombs: 0, whiffs: 0, acc: [], react: [], timing: [], judg: {}, dodged: 0, headHits: 0, t0: performance.now(), nextSpawn: 0, nextDodge: 0 };
+  targets = []; hideAll(); $('b-stop').style.display = 'block'; mode = kind;
+}
+function startPractice() { mode = 'practice'; G = null; targets = []; newTarget({ kind: 'any', life: 1e9 }); showMenu(); }
+function startPop() { newGame('pop'); G.dur = 60000; }
+function startSpar() { newGame('spar'); G.dur = 60000; G.nextDodge = performance.now() + 4000; }
+function startBeat() {
+  newGame('beat');
+  const bpm = 100, countIn = 8, bars = 12, lead = 2;
+  G.clock = new BeatClock({ bpm, onBeat: (i, t) => {
+    if (i < countIn && i % 4 === 0) audio.tone(1320, 0.05, 0.15);
+    const hitBeat = i + lead; // targets appear 2 beats before they should be hit
+    if (hitBeat >= countIn && hitBeat < countIn + bars * 4) {
+      const pos = (hitBeat - countIn) % 8;
+      if (pos === 3 || pos === 7 && Math.random() < 0.5) return; // a breath every few beats
+      const kind = Math.random() < 0.15 ? 'bomb' : Math.random() < 0.5 ? (hitBeat % 2 ? 0 : 1) : 'any';
+      const ms = (G.clock.beatTime(hitBeat) - audio.ctx.currentTime) * 1000;
+      const tt = newTarget({ kind, life: ms + 350 + offset * 1000, hitAt: G.clock.beatTime(hitBeat) });
+      tt.born = performance.now(); tt.leadMs = ms;
+    }
+  } });
+  G.clock.start(1.0);
+  G.endAt = () => G.clock.beatTime(countIn + bars * 4 + 2);
+}
+function gameTick(now) {
+  if (!G) return;
+  // expire targets
+  for (const t of targets) if (!t.done && now - t.born > t.life) { t.done = true; if (t.kind !== 'bomb') { G.misses++; G.combo = 0; fx.push({ pos: fists.toLm(t.u, t.v), t: now, text: 'Miss', color: '#aaa' }); } }
+  targets = targets.filter((t) => !t.done);
+  const el = now - G.t0;
+  if (G.kind === 'pop' || G.kind === 'spar') {
+    const k = Math.min(1, el / G.dur);
+    if (now > G.nextSpawn && targets.length < 3) { newTarget({ life: 1900 - 900 * k }); G.nextSpawn = now + 950 - 500 * k; }
+    if (G.kind === 'spar') dodgeTick(now);
+    if (el > G.dur) { endGame(); return; }
+  }
+  if (G.kind === 'beat' && audio.ctx.currentTime > G.endAt()) endGame();
+}
+
+// sparring: something swings at your head; move your head out of the way before it lands
+let incoming = null;
+function dodgeTick(now) {
+  if (!incoming && now > G.nextDodge) {
+    const side = Math.random() < 0.5 ? -1 : 1;
+    incoming = { t0: now, land: now + 1100, side, at: fists.toLm(0, -0.35) }; // aimed at where your head is now
+    audio.tone(200, 0.25, 0.25, 0, 'sawtooth');
+  }
+  if (incoming && now > incoming.land) {
+    const head = fists.head(frame);
+    const hit = head && fists.dist(head, incoming.at) < 0.55;
+    if (hit) { G.headHits++; G.combo = 0; G.score = Math.max(0, G.score - 150); fx.push({ pos: incoming.at, t: now, text: 'Ouch! -150', color: '#ff4d4d' }); audio.miss(); }
+    else { G.dodged++; G.score += 150; fx.push({ pos: incoming.at, t: now, text: 'Dodged +150', color: '#19c37d' }); audio.tone(1200, 0.08, 0.2); }
+    incoming = null; G.nextDodge = now + 2500 + Math.random() * 2500;
+  }
+}
+
+// sync: punch on 8 beats to measure the delay
+let SY = null;
+function startSync() { hideAll(); $('b-stop').style.display = 'block'; mode = 'sync'; targets = []; SY = { beats: [], diffs: [] }; SY.clock = new BeatClock({ bpm: 80, onBeat: (i, t) => SY && SY.beats.push(t) }); SY.clock.start(1.0); }
+function syncPunch(e) {
+  if (!SY || SY.beats.length < 5) return;
+  const ta = perfToAudio(e.t);
+  let best = null; for (const b of SY.beats.slice(4)) { const d = ta - (b + audio.outLatency); if (best === null || Math.abs(d) < Math.abs(best)) best = d; }
+  if (best === null || Math.abs(best) > 0.4) return;
+  SY.diffs.push(best); audio.tone(1500, 0.03, 0.1);
+  if (SY.diffs.length >= 8) {
+    SY.clock.stop(); offset = median(SY.diffs); localStorage.setItem('ml_punch_offset', String(offset));
+    showResults(`Punches register ${Math.round(offset * 1000)} ms after the beat`,
+      `<p>Saved as the timing offset for On the beat mode.</p><p>Each: ${SY.diffs.map((x) => Math.round(x * 1000)).join(', ')} ms</p><p>Under ~120 ms feels instant, 120–200 ms is fine with the offset, over 250 ms feels laggy.</p>`);
+    SY = null;
+  }
+}
+
+function endGame() {
+  if (G.clock) G.clock.stop();
+  const avg = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0);
+  const rows = [['Score', G.score.toLocaleString()], ['Hits', G.hits], ['Missed targets', G.misses], ['Wrong hand', G.wrong], ['Hit a ✕', G.bombs], ['Punches at nothing', G.whiffs],
+    ['Average aim', Math.round(avg(G.acc) * 100) + '% to center'], ['Best combo', G.maxCombo]];
+  if (G.react.length) rows.push(['Average time to hit', Math.round(avg(G.react)) + ' ms']);
+  if (G.kind === 'beat') { rows.push(['Timing', Object.entries(G.judg).map(([k, v]) => `${k} ${v}`).join(' · ') || '—']); if (G.timing.length) rows.push(['Median timing', Math.round(median(G.timing)) + ' ms']); }
+  if (G.kind === 'spar') rows.push(['Dodged / got hit', `${G.dodged} / ${G.headHits}`]);
+  showResults(`${{ pop: 'Pop-up', beat: 'On the beat', spar: 'Sparring' }[G.kind]}: ${G.score.toLocaleString()}`, `<table>${rows.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>`);
+  G = null; targets = []; incoming = null;
+}
+
+// ---------------- UI helpers ----------------
+function hideAll() { for (const id of ['menu', 'resPanel']) $(id).classList.add('hidden'); $('b-stop').style.display = 'none'; $('msg').textContent = ''; }
+function showMenu() { hideAll(); $('menu').classList.remove('hidden'); }
+function showResults(title, html) { hideAll(); mode = 'results'; targets = []; $('resTitle').textContent = title; $('results').innerHTML = html; $('resPanel').classList.remove('hidden'); }
+
+// ---------------- frame loop ----------------
+function onFrame(f) {
+  frame = f;
+  if (mode === 'calibrate') { if (calib) calibFeed(f); }
+  else for (const e of fists.update(f)) onPunch(e);
+  hf.enabled = mode === 'practice' || mode === 'results';
+  hf.update(f);
+  $('stats').textContent = statsText(f, tracker) + (f.lm ? '' : ' · NO PERSON');
+  const c = (k) => { const h = fists.h[k]; return h.seen ? `${'LR'[k]} reach ${h.R.toFixed(2)} speed ${(h.v || 0).toFixed(1)}m/s (arm ${h.cues.ext.toFixed(2)} fwd ${h.cues.z.toFixed(2)} size ${h.cues.g.toFixed(2)}×)` : `${'LR'[k]} not seen`; };
+  $('dbgline').textContent = fists.base ? `${c(0)} · ${c(1)}` : '';
+}
+
+function draw() {
+  try { drawFrame(); } catch (e) { console.error(e); }
+  requestAnimationFrame(draw);
+}
+function drawFrame() {
+  const now = performance.now();
+  const { ctx, w: W, h: H } = fitCanvas(canvas);
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+  cam = drawCamera(ctx, video, { x: 0, y: 0, w: W, h: H }, 0.75, 'cover');
+  if (cam && frame && mode === 'calibrate') drawSkeleton(ctx, frame, cam);
+  gameTick(now);
+  if (cam && fists.base) {
+    const unit = fists.anchor.SW / (frame ? frame.aspect : 1) * cam.w; // one shoulder-width in pixels
+    // targets
+    for (const t of targets) {
+      const P = cam.map(fists.toLm(t.u, t.v)), r = t.r * unit;
+      const age = now - t.born, left = 1 - age / t.life;
+      ctx.globalAlpha = Math.min(1, age / 120);
+      if (t.hitAt != null) { // beat mode: ring closes in on the beat
+        const k = Math.max(0, (t.hitAt + audio.outLatency + offset - audio.ctx.currentTime) / ((t.leadMs || 1200) / 1000));
+        ctx.strokeStyle = COL[t.kind] === '#222' ? '#888' : COL[t.kind]; ctx.lineWidth = 4;
+        ctx.beginPath(); ctx.arc(P.x, P.y, r * (1 + 1.6 * k), 0, 7); ctx.stroke();
+      }
+      ctx.fillStyle = COL[t.kind]; ctx.beginPath(); ctx.arc(P.x, P.y, r, 0, 7); ctx.fill();
+      ctx.fillStyle = '#ffffffcc'; ctx.beginPath(); ctx.arc(P.x, P.y, r * 0.3, 0, 7); ctx.fill();
+      if (t.kind === 'bomb') { ctx.strokeStyle = '#ff4d4d'; ctx.lineWidth = r * 0.15; ctx.beginPath(); ctx.moveTo(P.x - r * .5, P.y - r * .5); ctx.lineTo(P.x + r * .5, P.y + r * .5); ctx.moveTo(P.x + r * .5, P.y - r * .5); ctx.lineTo(P.x - r * .5, P.y + r * .5); ctx.stroke(); }
+      if (t.hitAt == null && t.life < 1e8) { ctx.strokeStyle = '#fff'; ctx.lineWidth = 5; ctx.beginPath(); ctx.arc(P.x, P.y, r + 6, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.max(0, left)); ctx.stroke(); }
+      ctx.globalAlpha = 1;
+    }
+    // incoming swing (sparring)
+    if (incoming) {
+      const P = cam.map(incoming.at), k = Math.min(1, (now - incoming.t0) / (incoming.land - incoming.t0));
+      ctx.fillStyle = `rgba(255,60,60,${0.15 + 0.35 * k})`; ctx.beginPath(); ctx.arc(P.x, P.y, unit * 0.55, 0, 7); ctx.fill();
+      const gx = P.x + incoming.side * (1 - k) * W * 0.6;
+      ctx.fillStyle = '#ff3b3b'; ctx.beginPath(); ctx.arc(gx, P.y, unit * 0.3, 0, 7); ctx.fill();
+      ctx.fillStyle = '#fff'; ctx.font = `800 ${Math.round(unit * 0.25)}px system-ui`; ctx.textAlign = 'center'; ctx.fillText('DODGE!', P.x, P.y - unit * 0.65); ctx.textAlign = 'left';
+    }
+    // fists: ring grows and fills as the punch extends
+    for (const k of [0, 1]) {
+      const h = fists.h[k]; if (!h.seen || !h.pos) continue;
+      const P = cam.map(h.pos), r = unit * (0.12 + 0.18 * h.R);
+      ctx.lineWidth = 4; ctx.strokeStyle = COL[k]; ctx.fillStyle = COL[k] + Math.round(40 + h.R * 180).toString(16).padStart(2, '0');
+      ctx.beginPath(); ctx.arc(P.x, P.y, r, 0, 7); ctx.fill(); ctx.stroke();
+    }
+    // hit effects
+    for (const e of fx) {
+      const k = (now - e.t) / 700; if (k > 1) continue;
+      const P = cam.map(e.pos);
+      if (e.burst) { ctx.strokeStyle = e.color; ctx.lineWidth = 6 * (1 - k); ctx.beginPath(); ctx.arc(P.x, P.y, unit * (0.3 + k * 0.6), 0, 7); ctx.stroke(); }
+      if (e.kind === 'whiff') { ctx.strokeStyle = `rgba(255,255,255,${1 - k})`; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(P.x, P.y, unit * 0.15 * (1 + k), 0, 7); ctx.stroke(); }
+      if (e.text) { ctx.fillStyle = e.color === '#222' ? '#fff' : e.color; ctx.globalAlpha = 1 - k; ctx.font = `800 ${Math.round(unit * 0.22)}px system-ui`; ctx.textAlign = 'center'; ctx.lineWidth = 4; ctx.strokeStyle = '#000'; ctx.strokeText(e.text, P.x, P.y - unit * 0.5 - k * 30); ctx.fillText(e.text, P.x, P.y - unit * 0.5 - k * 30); ctx.textAlign = 'left'; ctx.globalAlpha = 1; }
+    }
+    while (fx.length && now - fx[0].t > 800) fx.shift();
+  }
+  // score box
+  if (G) {
+    const left = G.kind === 'beat' ? '' : ` · ${Math.max(0, Math.ceil((G.dur - (now - G.t0)) / 1000))}s`;
+    const countIn = G.kind === 'beat' && G.clock.next < 8 ? '<small>Count-in… hit each target as its ring closes</small>' : '';
+    $('score').innerHTML = `${G.score.toLocaleString()}<small>Combo ${G.combo}${left}</small>${countIn}`;
+  } else if (mode === 'practice') $('score').innerHTML = '<small>Practice: punch the yellow target.<br>Punch a button below (or hover a hand on it) to pick a mode.</small>';
+  else if (mode === 'sync') $('score').innerHTML = `<small>${SY && SY.beats.length >= 5 ? `Punch on every beat (${SY.diffs.length}/8)` : 'Listen to the count-in…'}</small>`;
+  else $('score').innerHTML = '';
+}
+
+// debug hook for automated checks (only with ?debug=1)
+if (new URLSearchParams(location.search).has('debug')) window.__punch = { onFrame, onPunch, fists, startPractice, startPop, startBeat, startSpar, endGame, get G() { return G; }, get targets() { return targets; }, get mode() { return mode; }, get fx() { return fx; }, startDraw: () => requestAnimationFrame(draw) };
+
+// ---------------- wiring ----------------
+$('sens').value = settings.sens; $('sensv').textContent = settings.sens.toFixed(2);
+$('sens').oninput = (e) => { settings.sens = parseFloat(e.target.value); $('sensv').textContent = settings.sens.toFixed(2); };
+$('spread').value = spread; $('spreadv').textContent = spread.toFixed(2);
+$('spread').oninput = (e) => { spread = parseFloat(e.target.value); localStorage.setItem('ml_spread', String(spread)); $('spreadv').textContent = spread.toFixed(2); if (mode === 'practice') { targets = []; newTarget({ kind: 'any', life: 1e9 }); } };
+$('b-pop').onclick = startPop;
+$('b-beat').onclick = startBeat;
+$('b-spar').onclick = startSpar;
+$('b-sync').onclick = startSync;
+$('b-cal').onclick = startCalib;
+$('b-close').onclick = startPractice;
+$('b-stop').onclick = () => { if (G && G.clock) G.clock.stop(); if (SY) SY.clock.stop(); G = null; SY = null; incoming = null; startPractice(); };
+$('go').onclick = async () => {
+  audio.ensure(); keepAwake();
+  $('go').disabled = true;
+  tracker = new PoseTracker({ video, onFrame, onStatus: (s) => { $('startStatus').style.color = '#9cf'; $('startStatus').textContent = s; } });
+  try { await tracker.start(); $('startPanel').classList.add('hidden'); startCalib(); requestAnimationFrame(draw); }
+  catch (e) { $('startStatus').style.color = '#ff6b6b'; $('startStatus').textContent = 'Error: ' + e.message; $('go').disabled = false; console.error(e); }
+};
+</script>
+</body>
+</html>
