@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.json">
 <title>MoveLab</title>
-<link rel="stylesheet" href="style.css?v=4">
+<link rel="stylesheet" href="style.css?v=5">
 <style>
   main { max-width: 640px; margin: 0 auto; padding: 20px 16px 60px; }
   h1 { margin: 6px 0 2px; } .sub { color: #9ab; margin-top: 0; }
@@ -25,10 +25,11 @@
   <h1>MoveLab</h1>
   <p class="sub"><b id="build"></b> · Motion-game responsiveness tests. Not games yet: each page checks whether the phone can see a move and how fast it responds.</p>
 
-  <a class="card" href="platformer.html?v=4"><b>1 · Platformer moves</b><span>Jog in place to run, climb, jump, duck, lean, karate chop, sideways swing, arms out to glide. Sandbox, a timed drill, and a lag test.</span></a>
-  <a class="card" href="boxing.html?v=4"><b>2 · Boxing rhythm</b><span>Jab, cross, hook, uppercut, block, slip, duck. Learn mode with form tips, a punch accuracy test, and a beat track with timing scores and a bounce meter.</span></a>
-  <a class="card" href="punch.html?v=4" style="outline:2px solid #ffd23f"><b>★ Target punch (new)</b><span>Stand 3–4 ft back, upper body only. Punch toward the camera so your fist lands on targets: pop-up, on the beat, and sparring (punch + dodge). It tracks where your fists are and how far out they reach, no pose judging.</span></a>
-  <a class="card" href="sensors.html?v=4"><b>3 · Phone sensors &amp; web features</b><span>Pocket jump/step detection (motion sensors), tilt, keep-screen-awake, voice commands, audio timing, vibration, full screen, TV mirroring.</span></a>
+  <a class="card" href="platformer.html?v=5"><b>1 · Platformer moves</b><span>Jog in place to run, climb, jump, duck, lean, karate chop, sideways swing, arms out to glide. Sandbox, a timed drill, and a lag test.</span></a>
+  <a class="card" href="boxing.html?v=5"><b>2 · Boxing rhythm</b><span>Jab, cross, hook, uppercut, block, slip, duck. Learn mode with form tips, a punch accuracy test, and a beat track with timing scores and a bounce meter.</span></a>
+  <a class="card" href="shapes.html?v=5" style="outline:2px solid #ffd23f"><b>★ Shape match (new)</b><span>Phone sideways, stand 5–6 ft back. A body shape appears around you (T, Y, triangle, teapot, side bend, squat…); move your arms to match and hold. Shape test (time per shape), Flow (shapes back to back) and Wall (be in the shape before the wall hits).</span></a>
+  <a class="card" href="punch.html?v=5"><b>Target punch</b><span>Stand 3–4 ft back, upper body only. Punch toward the camera so your fist lands on targets: pop-up, on the beat, and sparring (punch + dodge). It tracks where your fists are and how far out they reach, no pose judging.</span></a>
+  <a class="card" href="sensors.html?v=5"><b>3 · Phone sensors &amp; web features</b><span>Pocket jump/step detection (motion sensors), tilt, keep-screen-awake, voice commands, audio timing, vibration, full screen, TV mirroring.</span></a>
 
   <div class="opts">
     <b>Tracker settings</b> (used by pages 1 and 2)
@@ -51,7 +52,7 @@
   </div>
 </main>
 <script type="module">
-  import { BUILD } from './common.js?v=4'; document.getElementById('build').textContent = BUILD;
+  import { BUILD } from './common.js?v=5'; document.getElementById('build').textContent = BUILD;
   for (const id of ['model', 'res']) {
     const el = document.getElementById(id), key = 'ml_' + id;
     el.value = localStorage.getItem(key) || el.options[0].value;

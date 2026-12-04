@@ -168,3 +168,37 @@ for (const [name, fn] of Object.entries(fscen)) {
   const desc = out.map((e) => { const u = (e.pos.x - ft.anchor.x) / ft.anchor.SW, v = (e.pos.y - ft.anchor.y) / ft.anchor.SW; return `${'LR'[e.hand]} punch at (${u.toFixed(2)}, ${v.toFixed(2)}) reach ${e.R.toFixed(2)}`; });
   console.log(`  ${name.padEnd(38)} → ${desc.join('; ') || '(nothing)'}   [peak reach L ${maxR[0].toFixed(2)} R ${maxR[1].toFixed(2)}]`);
 }
+
+// ---------------- shape match ----------------
+console.log('\n=== Shape match: each shape posed with noise vs every shape (✓ = would score) ===');
+const { SHAPES, ShapeMatcher, mirror } = await import('../shape_moves.js');
+function shapeFrame(sm, s, jit = 4, base) {
+  // build a body from the shape's angles (like the ghost), add angle noise, project to landmarks
+  const lm = Array.from({ length: 33 }, () => ({ x: 0.66, y: 0.5, v: 1 }));
+  const SW = 0.18, c = { x: 0.66, y: s.low ? 0.35 + 0.8 * SW : 0.35 };
+  const t = s.tilt || 0, n = () => (Math.random() * 2 - 1) * jit;
+  const al = (o, a, len) => ({ x: o.x + Math.cos(a * Math.PI / 180) * len * SW, y: o.y - Math.sin(a * Math.PI / 180) * len * SW, v: 1 });
+  const sh = { L: al(c, 180 + t + n(), 0.5), R: al(c, t + n(), 0.5) };
+  lm[11] = sh.L; lm[12] = sh.R; lm[0] = al(c, 90 + t, 0.75);
+  for (const [side, e, w] of [['L', 13, 15], ['R', 14, 16]]) { lm[e] = al(sh[side], s[side][0] + n(), 0.9); lm[w] = al(lm[e], s[side][1] + n(), 0.8); }
+  return { t: 0, lm, fps: 30, aspect: 1.33 };
+}
+const sm = new ShapeMatcher();
+const rest = { L: [-95, -92], R: [-85, -88] };
+sm.setBase(Array.from({ length: 10 }, () => shapeFrame(null, rest, 1)));
+let bad = 0;
+for (const pose of SHAPES) {
+  const hits = [];
+  for (const target of SHAPES) {
+    let okN = 0; for (let i = 0; i < 20; i++) { sm.p = null; if (sm.match(shapeFrame(sm, pose, 6), target).ok) okN++; }
+    if (okN >= 10) hits.push(target.id);
+  }
+  const extra = { tri: ['rocket'], lowY: ['Y'], lowT: ['T'] }; // a squat Y is still a Y, etc.
+  const fine = hits.includes(pose.id) && hits.every((h) => h === pose.id || (extra[pose.id] || []).includes(h));
+  if (!fine) bad++;
+  console.log(`${fine ? 'ok ' : 'XX '} posing ${pose.id.padEnd(8)} -> matches: ${hits.join(', ') || 'nothing'}`);
+}
+// mirrored shapes and resting pose
+for (const s of SHAPES.filter((x) => x.flip)) { sm.p = null; const r = sm.match(shapeFrame(sm, mirror(s), 4), mirror(s)); sm.p = null; const r2 = sm.match(shapeFrame(sm, s, 4), mirror(s)); console.log(`${r.ok && !r2.ok ? 'ok ' : 'XX '} mirrored ${s.id}: mirror pose ${r.ok}, original pose ${r2.ok}`); if (!(r.ok && !r2.ok)) bad++; }
+{ sm.p = null; const any = SHAPES.filter((s) => sm.match(shapeFrame(sm, rest, 4), s).ok).map((s) => s.id); console.log(`${any.length ? 'XX ' : 'ok '} arms resting matches: ${any.join(', ') || 'nothing'}`); if (any.length) bad++; }
+console.log(bad ? `SHAPE TESTS: ${bad} problem(s)` : 'SHAPE TESTS: all pass');

@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="manifest" href="manifest.json">
+<title>MoveLab · Shape match</title>
+<link rel="stylesheet" href="style.css?v=5">
+<style>
+  .score { position: fixed; left: 10px; top: 60px; z-index: 5; font: 800 28px system-ui; text-shadow: 0 2px 6px #000; pointer-events: none; }
+  .score small { display: block; font-size: 15px; font-weight: 700; color: #cde; }
+  .shapename { position: fixed; left: 0; right: 0; top: 56px; text-align: center; z-index: 5; pointer-events: none; font: 900 40px system-ui; text-shadow: 0 2px 10px #000; }
+  .shapename small { display: block; font: 700 16px system-ui; color: #dde; }
+  #b-stop { position: fixed; right: 8px; top: 60px; z-index: 9; }
+  .meter { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); width: min(70vw, 420px); height: 18px; border-radius: 9px; background: #0009; border: 2px solid #fff6; z-index: 5; overflow: hidden; pointer-events: none; }
+  .meter div { height: 100%; width: 0; background: #ffd23f; }
+  .meter div.ok { background: #19c37d; }
+  .meter.hidden { display: none; }
+</style>
+</head>
+<body>
+<video id="cam" playsinline muted autoplay></video>
+<canvas id="game"></canvas>
+<a class="back" href="index.html?v=5">← MoveLab</a>
+<div class="hud"><div class="stats" id="stats">—</div><div class="stats" id="dbgline"></div></div>
+<div class="score" id="score"></div>
+<div class="shapename" id="shapename"></div>
+<div class="meter hidden" id="meter"><div id="meterfill"></div></div>
+<div class="msg" id="msg"></div>
+<button class="alt small" id="b-stop" style="display:none">Stop</button>
+
+<div class="panel center" id="startPanel">
+  <div class="big">Shape match</div>
+  <p>Turn the phone on its side (landscape) at about chest height and stand 5–6 ft back, so your head, hips and both arms fit, with room to reach up and out.<br>
+  A shape appears around you. Move your arms (and lean or squat when it asks) until every limb turns green, then hold it.</p>
+  <button id="go">Tap to start camera</button>
+  <p id="startStatus" style="min-height:1.4em;font-weight:700"></p>
+</div>
+
+<div class="panel bottom hidden" id="menu">
+  <button data-dwell id="b-test">Shape test</button>
+  <button data-dwell id="b-flow">Flow</button>
+  <button data-dwell id="b-wall">Wall</button>
+  <button data-dwell class="alt" id="b-free">Free practice</button>
+  <button data-dwell class="alt small" id="b-cal">Recalibrate</button>
+  <label class="sl">Leniency <input type="range" id="sens" min="0.7" max="1.5" step="0.05"> <span id="sensv"></span></label>
+</div>
+
+<div class="panel center hidden" id="resPanel">
+  <div class="big" id="resTitle">Results</div>
+  <div class="results" id="results"></div>
+  <div class="row"><button data-dwell id="b-close">OK</button></div>
+</div>
+
+<script type="module">
+import { BUILD, PoseTracker, L, vis, settings, drawCamera, drawSkeleton, HandsFree, fitCanvas, keepAwake, statsText, audio } from './common.js?v=5';
+import { SHAPES, ShapeMatcher, mirror } from './shape_moves.js?v=5';
+
+const $ = (id) => document.getElementById(id);
+$('startStatus').textContent = BUILD;
+const video = $('cam'), canvas = $('game');
+let frame = null, tracker, cam = null;
+const sm = new ShapeMatcher();
+const hf = new HandsFree();
+let mode = 'calibrate'; // calibrate | menu | free | test | flow | wall | results
+let cur = null;   // current shape
+let M = null;     // latest match result
+let holdT0 = 0;   // when the current match started
+let G = null;     // game state
+const fx = [];
+const HOLD = { free: 800, test: 800, flow: 500 };
+
+// ---------------- calibration: stand with arms relaxed ----------------
+let calib = null;
+function startCalib() { calib = { t0: performance.now(), frames: [] }; mode = 'calibrate'; cur = null; hideAll(); }
+function calibFeed(f) {
+  const ok = f.lm && [L.NOSE, L.LSH, L.RSH, L.LEL, L.REL, L.LWR, L.RWR].every((i) => vis(f.lm[i], 0.5) && f.lm[i].y > 0 && f.lm[i].y < 1);
+  if (!ok) { calib.t0 = performance.now(); calib.frames = []; $('msg').textContent = 'Get your head, shoulders, elbows and hands in view\n(about 5–6 ft back, phone sideways)'; return; }
+  const el = (performance.now() - calib.t0) / 1000;
+  if (el < 2) { $('msg').textContent = `Stand tall, arms relaxed at your sides\nhold still… ${Math.ceil(2 - el)}`; return; }
+  calib.frames.push(f);
+  if (calib.frames.length >= 15) { sm.setBase(calib.frames); calib = null; $('msg').textContent = ''; audio.tone(880, 0.12); showMenu(); }
+}
+
+// ---------------- shape flow ----------------
+let lastId = null;
+function pickShape(pool = SHAPES) {
+  let s; do { s = pool[Math.floor(Math.random() * pool.length)]; } while (pool.length > 1 && s.id === lastId);
+  lastId = s.id;
+  return s.flip && Math.random() < 0.5 ? mirror(s) : s;
+}
+function setShape(s) { cur = s; holdT0 = 0; sm.p = null; cur.shownAt = performance.now(); cur.best = 0; audio.tone(520, 0.06, 0.15); }
+
+function startFree() { hideAll(); stopBtn(); mode = 'free'; G = { i: 0 }; setShape(SHAPES[0]); }
+function startTest() {
+  hideAll(); stopBtn(); mode = 'test';
+  const list = [...SHAPES, ...SHAPES.filter((s) => s.flip).map(mirror)];
+  G = { list, i: 0, rows: [] }; setShape(list[0]);
+}
+function startFlow() { hideAll(); stopBtn(); mode = 'flow'; G = { score: 0, combo: 0, maxCombo: 0, done: 0, missed: 0, times: [], t0: performance.now(), dur: 90000 }; nextFlow(); }
+function nextFlow() { const k = Math.min(1, (performance.now() - G.t0) / G.dur); setShape(pickShape()); cur.limit = 7000 - 3500 * k; }
+function startWall() {
+  hideAll(); stopBtn(); mode = 'wall';
+  G = { score: 0, combo: 0, maxCombo: 0, through: 0, bonk: 0, t0: performance.now(), dur: 75000, recent: [] }; nextWall();
+}
+function nextWall() { const k = Math.min(1, (performance.now() - G.t0) / G.dur); setShape(pickShape()); cur.travel = 5000 - 2200 * k; }
+
+// called when the player has held the shape long enough
+function onMatched(now) {
+  const took = now - cur.shownAt;
+  fx.push({ t: now, text: 'Nice!', color: '#19c37d' });
+  audio.tone(660, 0.06, 0.2); audio.tone(990, 0.1, 0.18);
+  if (mode === 'free') { G.i = (G.i + 1) % SHAPES.length; setShape(SHAPES[G.i]); }
+  else if (mode === 'test') {
+    G.rows.push({ name: shapeLabel(cur), took, ok: true, worst: '' });
+    nextTest();
+  } else if (mode === 'flow') {
+    G.combo++; G.maxCombo = Math.max(G.maxCombo, G.combo); G.done++; G.times.push(took);
+    const speed = Math.max(0, 1 - took / cur.limit);
+    const pts = Math.round((100 + 150 * speed) * Math.min(3, 1 + Math.floor(G.combo / 4) * 0.5));
+    G.score += pts; fx[fx.length - 1].text = `+${pts}`;
+    nextFlow();
+  }
+}
+function nextTest() {
+  G.i++;
+  if (G.i >= G.list.length) return endTest();
+  setShape(G.list[G.i]);
+}
+const shapeLabel = (s) => s.name + (s.mirrored ? ' (other side)' : '');
+
+function tick(now) {
+  if (!cur || !frame) return;
+  M = sm.match(frame, cur);
+  cur.best = Math.max(cur.best, M.score);
+  if (mode === 'wall') return wallTick(now);
+  if (M.ok) { if (!holdT0) holdT0 = now; if (now - holdT0 >= HOLD[mode]) onMatched(now); }
+  else holdT0 = 0;
+  if (mode === 'test' && cur && now - cur.shownAt > 12000) {
+    const worst = M.segs.length ? M.segs.reduce((a, b) => (b.s < a.s ? b : a)) : null;
+    G.rows.push({ name: shapeLabel(cur), took: null, ok: false, best: cur.best, worst: worst ? worst.key : '' });
+    audio.miss(); nextTest();
+  }
+  if (mode === 'flow') {
+    if (now - cur.shownAt > cur.limit) { G.combo = 0; G.missed++; fx.push({ t: now, text: 'Too slow', color: '#aaa' }); audio.miss(); nextFlow(); }
+    if (G && now - G.t0 > G.dur) endFlow();
+  }
+}
+// wall: the shape is a hole in a wall coming at you; be in the shape when it arrives
+function wallTick(now) {
+  G.recent.push({ t: now, s: M.score, ok: M.ok }); while (G.recent.length && now - G.recent[0].t > 300) G.recent.shift();
+  if (now - cur.shownAt >= cur.travel) {
+    const avg = G.recent.reduce((a, x) => a + x.s, 0) / (G.recent.length || 1);
+    const through = avg >= 0.75 && G.recent.some((x) => x.ok);
+    if (through) { G.through++; G.combo++; G.maxCombo = Math.max(G.maxCombo, G.combo); const pts = Math.round(avg * 200 * Math.min(3, 1 + Math.floor(G.combo / 4) * 0.5)); G.score += pts; fx.push({ t: now, text: `Through! +${pts}`, color: '#19c37d' }); audio.tone(880, 0.06, 0.2); audio.tone(1320, 0.1, 0.18); }
+    else { G.bonk++; G.combo = 0; fx.push({ t: now, text: 'BONK', color: '#ff4d4d', bonk: true }); audio.kick(); audio.miss(); }
+    if (now - G.t0 > G.dur) return endWall();
+    nextWall();
+  }
+}
+
+function endTest() {
+  const rows = G.rows.map((r) => `<tr><td>${r.name}</td><td>${r.ok ? (r.took / 1000).toFixed(1) + ' s' : '✗ not matched'}</td><td>${r.ok ? '' : `best ${Math.round(r.best * 100)}% · stuck on ${r.worst}`}</td></tr>`).join('');
+  const okN = G.rows.filter((r) => r.ok).length, avgT = G.rows.filter((r) => r.ok).reduce((a, r) => a + r.took, 0) / Math.max(1, okN);
+  showResults(`Shape test: ${okN} / ${G.rows.length}`, `<p>Average time to match: ${(avgT / 1000).toFixed(1)} s (includes the ${HOLD.test / 1000} s hold)</p><table><tr><th>Shape</th><th>Time</th><th></th></tr>${rows}</table>`);
+}
+function endFlow() {
+  const avgT = G.times.reduce((a, b) => a + b, 0) / Math.max(1, G.times.length);
+  showResults(`Flow: ${G.score.toLocaleString()}`, table([['Score', G.score.toLocaleString()], ['Shapes made', G.done], ['Too slow', G.missed], ['Average time per shape', (avgT / 1000).toFixed(1) + ' s'], ['Best combo', G.maxCombo]]));
+}
+function endWall() { showResults(`Wall: ${G.score.toLocaleString()}`, table([['Score', G.score.toLocaleString()], ['Made it through', G.through], ['Bonked', G.bonk], ['Best combo', G.maxCombo]])); }
+const table = (rows) => `<table>${rows.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>`;
+
+// ---------------- UI helpers ----------------
+function hideAll() { for (const id of ['menu', 'resPanel', 'meter']) $(id).classList.add('hidden'); $('b-stop').style.display = 'none'; $('msg').textContent = ''; $('shapename').innerHTML = ''; }
+function stopBtn() { $('b-stop').style.display = 'block'; $('meter').classList.remove('hidden'); }
+function showMenu() { hideAll(); mode = 'menu'; cur = null; G = null; $('menu').classList.remove('hidden'); }
+function showResults(title, html) { hideAll(); mode = 'results'; cur = null; G = null; $('resTitle').textContent = title; $('results').innerHTML = html; $('resPanel').classList.remove('hidden'); }
+
+// ---------------- frame loop ----------------
+function onFrame(f) {
+  frame = f;
+  if (mode === 'calibrate') { if (calib) calibFeed(f); }
+  hf.enabled = mode === 'menu' || mode === 'results';
+  hf.update(f);
+  $('stats').textContent = statsText(f, tracker) + (f.lm ? '' : ' · NO PERSON');
+  $('dbgline').textContent = M && cur ? `match ${Math.round(M.score * 100)}% · ` + M.segs.map((s) => s.key === 'squat' ? `squat ${s.drop.toFixed(2)}/0.6` : s.key === 'hands together' ? `hands ${s.d.toFixed(2)} apart` : `${s.key} ${Math.round(s.angle)}° (want ${s.want}°)`).join(' · ') : '';
+}
+
+let wallCanvas = null;
+function draw() { try { drawFrame(); } catch (e) { console.error(e); } requestAnimationFrame(draw); }
+function drawFrame() {
+  const now = performance.now();
+  const { ctx, w: W, h: H } = fitCanvas(canvas);
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+  cam = drawCamera(ctx, video, { x: 0, y: 0, w: W, h: H }, 0.75, 'contain');
+  if (cam && frame && (mode === 'calibrate' || mode === 'menu' || mode === 'results')) drawSkeleton(ctx, frame, cam);
+  tick(now);
+  if (cam && cur && frame && frame.lm) {
+    const g = sm.ghost(cur);
+    if (g) {
+      const px = cam.w / frame.aspect; // landmark unit -> pixels
+      const lw = g.SW * px * 0.32;
+      const segOk = (side, j) => { const s = M && M.segs.find((x) => x.side === side && x.j === j); return s ? s.s : 0; };
+      const limbs = [];
+      for (const side of ['L', 'R']) { const a = g.arms[side]; limbs.push([a.sh, a.el, segOk(side, 0)], [a.el, a.wr, segOk(side, 1)]); }
+      const body = () => {
+        const P = (p) => cam.map(p);
+        ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+        ctx.beginPath(); const hd = P(g.head); ctx.arc(hd.x, hd.y, g.SW * px * 0.36, 0, 7); ctx.fill();
+        ctx.beginPath(); for (const p of [g.sh.L, g.sh.R, g.hips.R, g.hips.L]) { const q = P(p); ctx.lineTo(q.x, q.y); } ctx.closePath(); ctx.fill();
+        ctx.lineWidth = lw; for (const [a, b] of limbs) { const A = P(a), B = P(b); ctx.beginPath(); ctx.moveTo(A.x, A.y); ctx.lineTo(B.x, B.y); ctx.stroke(); }
+      };
+      if (mode === 'wall') {
+        // a wall with a body-shaped hole, growing as it comes at you
+        const k = Math.min(1, (now - cur.shownAt) / cur.travel);
+        const c = cam.map(g.center), sc = 0.35 + 0.65 * k * k;
+        const off = wallCanvas || (wallCanvas = document.createElement('canvas'));
+        if (off.width !== canvas.width || off.height !== canvas.height) { off.width = canvas.width; off.height = canvas.height; }
+        const o = off.getContext('2d'); o.globalCompositeOperation = 'source-over'; o.setTransform(1, 0, 0, 1, 0, 0); o.clearRect(0, 0, off.width, off.height); o.setTransform(canvas.width / W, 0, 0, canvas.height / H, 0, 0);
+        o.fillStyle = `rgba(80,140,255,${0.25 + 0.5 * k})`; o.fillRect(0, 0, W, H);
+        o.translate(c.x, c.y); o.scale(sc, sc); o.translate(-c.x, -c.y);
+        o.globalCompositeOperation = 'destination-out'; o.fillStyle = '#000'; o.strokeStyle = '#000';
+        drawBodyOn(o, g, limbs, lw, px);
+        o.globalCompositeOperation = 'source-over';
+        ctx.drawImage(off, 0, 0, W, H);
+        ctx.strokeStyle = '#fff'; ctx.lineWidth = 3; ctx.strokeRect(c.x - W * sc / 2, c.y - H * sc / 2, W * sc, H * sc);
+      } else {
+        // ghost body; each limb turns from white to green as it lines up
+        ctx.fillStyle = 'rgba(255,255,255,0.18)'; ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+        body();
+        ctx.lineCap = 'round';
+        for (const [a, b, s] of limbs) {
+          const A = cam.map(a), B = cam.map(b);
+          ctx.strokeStyle = s >= 0.75 ? '#19c37d' : s >= 0.4 ? '#ffd23f' : '#ffffff';
+          ctx.globalAlpha = 0.85; ctx.lineWidth = lw * 0.45; ctx.setLineDash([lw * 0.5, lw * 0.35]); if (s >= 0.75) ctx.setLineDash([]);
+          ctx.beginPath(); ctx.moveTo(A.x, A.y); ctx.lineTo(B.x, B.y); ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1;
+        }
+        if (cur.low) { const y = cam.map(g.center).y; ctx.strokeStyle = '#ffd23f'; ctx.lineWidth = 3; ctx.setLineDash([12, 8]); ctx.beginPath(); ctx.moveTo(cam.x, y); ctx.lineTo(cam.x + cam.w, y); ctx.stroke(); ctx.setLineDash([]); ctx.fillStyle = '#ffd23f'; ctx.font = '800 18px system-ui'; ctx.fillText('squat: shoulders down to this line', cam.x + 10, y - 8); }
+      }
+      // your live arms on top
+      ctx.lineCap = 'round'; ctx.lineWidth = Math.max(3, lw * 0.18); ctx.strokeStyle = '#4ef';
+      for (const [a, b, c] of [[L.LSH, L.LEL, L.LWR], [L.RSH, L.REL, L.RWR]]) { const P = sm.p; if (!P) break; const A = cam.map(P[a]), B = cam.map(P[b]), C = cam.map(P[c]); ctx.beginPath(); ctx.moveTo(A.x, A.y); ctx.lineTo(B.x, B.y); ctx.lineTo(C.x, C.y); ctx.stroke(); }
+      if (sm.p) { const A = cam.map(sm.p[L.LSH]), B = cam.map(sm.p[L.RSH]); ctx.beginPath(); ctx.moveTo(A.x, A.y); ctx.lineTo(B.x, B.y); ctx.stroke(); }
+    }
+  }
+  // text + meter
+  if (cur) {
+    const hold = holdT0 ? Math.min(1, (now - holdT0) / (HOLD[mode] || 1)) : 0;
+    const left = mode === 'flow' ? Math.max(0, cur.limit - (now - cur.shownAt)) : mode === 'wall' ? Math.max(0, cur.travel - (now - cur.shownAt)) : null;
+    $('shapename').innerHTML = `${shapeLabel(cur)}<small>${cur.tip}${left != null ? ` · ${(left / 1000).toFixed(1)}s` : ''}${M && M.unseen ? '<br><span style="color:#ff6b6b">Arms out of view: step back</span>' : ''}</small>`;
+    const fill = $('meterfill'); const v = M ? (M.ok ? 0.75 + 0.25 * hold : Math.min(0.74, M.score * 0.75 / 0.8)) : 0;
+    fill.style.width = (v * 100).toFixed(0) + '%'; fill.className = M && M.ok ? 'ok' : '';
+  }
+  for (const e of fx) {
+    const k = (now - e.t) / 800; if (k > 1) continue;
+    if (e.bonk) { ctx.fillStyle = `rgba(255,60,60,${0.5 * (1 - k)})`; ctx.fillRect(0, 0, W, H); }
+    ctx.globalAlpha = 1 - k; ctx.font = '900 44px system-ui'; ctx.textAlign = 'center'; ctx.lineWidth = 6; ctx.strokeStyle = '#000'; ctx.fillStyle = e.color;
+    ctx.strokeText(e.text, W / 2, H * 0.42 - k * 40); ctx.fillText(e.text, W / 2, H * 0.42 - k * 40); ctx.textAlign = 'left'; ctx.globalAlpha = 1;
+  }
+  while (fx.length && now - fx[0].t > 900) fx.shift();
+  if (G && (mode === 'flow' || mode === 'wall')) $('score').innerHTML = `${G.score.toLocaleString()}<small>Combo ${G.combo} · ${Math.max(0, Math.ceil((G.dur - (now - G.t0)) / 1000))}s</small>`;
+  else if (mode === 'test' && G) $('score').innerHTML = `<small>Shape ${G.i + 1} / ${G.list.length}<br>skips after 12 s</small>`;
+  else if (mode === 'free') $('score').innerHTML = '<small>Free practice: hold each shape to go to the next</small>';
+  else if (mode === 'menu') $('score').innerHTML = '<small>Raise a hand to chest height and hover a button to pick, or tap.</small>';
+  else $('score').innerHTML = '';
+}
+function drawBodyOn(o, g, limbs, lw, px) {
+  const P = (p) => cam.map(p);
+  o.lineCap = 'round'; o.lineJoin = 'round';
+  o.beginPath(); const hd = P(g.head); o.arc(hd.x, hd.y, g.SW * px * 0.42, 0, 7); o.fill();
+  o.beginPath(); for (const p of [g.sh.L, g.sh.R, g.hips.R, g.hips.L]) { const q = P(p); o.lineTo(q.x, q.y); } o.closePath(); o.fill(); o.lineWidth = lw * 0.6; o.stroke();
+  o.lineWidth = lw * 1.4; for (const [a, b] of limbs) { const A = P(a), B = P(b); o.beginPath(); o.moveTo(A.x, A.y); o.lineTo(B.x, B.y); o.stroke(); }
+}
+
+// debug hook for automated checks (only with ?debug=1)
+if (new URLSearchParams(location.search).has('debug')) window.__shape = { onFrame, sm, startFree, startTest, startFlow, startWall, showMenu, get mode() { return mode; }, get M() { return M; }, get cur() { return cur; }, get G() { return G; }, startDraw: () => requestAnimationFrame(draw) };
+
+// ---------------- wiring ----------------
+$('sens').value = settings.sens; $('sensv').textContent = settings.sens.toFixed(2);
+$('sens').oninput = (e) => { settings.sens = parseFloat(e.target.value); $('sensv').textContent = settings.sens.toFixed(2); };
+$('b-test').onclick = startTest; $('b-flow').onclick = startFlow; $('b-wall').onclick = startWall; $('b-free').onclick = startFree;
+$('b-cal').onclick = startCalib; $('b-close').onclick = showMenu;
+$('b-stop').onclick = () => { if (mode === 'test' && G && G.rows.length) return endTest(); showMenu(); };
+$('go').onclick = async () => {
+  audio.ensure(); keepAwake();
+  $('go').disabled = true;
+  tracker = new PoseTracker({ video, onFrame, onStatus: (s) => { $('startStatus').style.color = '#9cf'; $('startStatus').textContent = s; } });
+  try { await tracker.start(); $('startPanel').classList.add('hidden'); startCalib(); requestAnimationFrame(draw); }
+  catch (e) { $('startStatus').style.color = '#ff6b6b'; $('startStatus').textContent = 'Error: ' + e.message; $('go').disabled = false; console.error(e); }
+};
+</script>
+</body>
+</html>
