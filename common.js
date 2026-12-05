@@ -3,7 +3,7 @@
 //   y: 0 = top of camera image, 1 = bottom.   x: 0..aspect (left..right as you see it on screen).
 // World landmarks (f.w) are MediaPipe's 3D estimate in meters, hip-centered, x mirrored, y down, z toward camera = negative.
 
-export const BUILD = 'build 5';
+export const BUILD = 'build 6';
 const MP_VER = '0.10.14';
 const MP_URL = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VER}`;
 const MODEL_URL = (m) =>

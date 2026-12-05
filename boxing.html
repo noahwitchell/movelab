@@ -6,12 +6,12 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <link rel="manifest" href="manifest.json">
 <title>MoveLab · Boxing rhythm</title>
-<link rel="stylesheet" href="style.css?v=5">
+<link rel="stylesheet" href="style.css?v=6">
 </head>
 <body>
 <video id="cam" playsinline muted autoplay></video>
 <canvas id="game"></canvas>
-<a class="back" href="index.html?v=5">← MoveLab</a>
+<a class="back" href="index.html?v=6">← MoveLab</a>
 <div class="hud">
   <div class="stats" id="stats">—</div>
   <span class="chip" id="c-jab">JAB</span><span class="chip" id="c-cross">CROSS</span><span class="chip" id="c-hook">HOOK</span>
@@ -52,9 +52,9 @@
 </div>
 
 <script type="module">
-import { Boxer, boxCfg, nameOf, clamp01 } from './boxing_moves.js?v=5';
-import { BUILD } from './common.js?v=5';
-import { PoseTracker, L, mid, vis, settings, drawCamera, drawSkeleton, Calibrator, HandsFree, fitCanvas, keepAwake, statsText, audio, BeatClock, perfToAudio, median, dist3, sub3, angle3 } from './common.js?v=5';
+import { Boxer, boxCfg, nameOf, clamp01 } from './boxing_moves.js?v=6';
+import { BUILD } from './common.js?v=6';
+import { PoseTracker, L, mid, vis, settings, drawCamera, drawSkeleton, Calibrator, HandsFree, fitCanvas, keepAwake, statsText, audio, BeatClock, perfToAudio, median, dist3, sub3, angle3 } from './common.js?v=6';
 
 const $ = (id) => document.getElementById(id);
 $('startStatus').textContent = BUILD;

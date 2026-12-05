@@ -6,12 +6,12 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <link rel="manifest" href="manifest.json">
 <title>MoveLab · Platformer moves</title>
-<link rel="stylesheet" href="style.css?v=5">
+<link rel="stylesheet" href="style.css?v=6">
 </head>
 <body>
 <video id="cam" playsinline muted autoplay></video>
 <canvas id="game"></canvas>
-<a class="back" href="index.html?v=5">← MoveLab</a>
+<a class="back" href="index.html?v=6">← MoveLab</a>
 <div class="hud">
   <div class="stats" id="stats">—</div>
   <span class="chip" id="c-run">RUN</span><span class="chip" id="c-climb">CLIMB</span><span class="chip" id="c-jump">JUMP</span>
@@ -43,9 +43,9 @@
 </div>
 
 <script type="module">
-import { Moves } from './platformer_moves.js?v=5';
-import { BUILD } from './common.js?v=5';
-import { PoseTracker, L, mid, vis, settings, drawCamera, drawSkeleton, Calibrator, HandsFree, fitCanvas, keepAwake, statsText, audio, BeatClock, perfToAudio, median } from './common.js?v=5';
+import { Moves } from './platformer_moves.js?v=6';
+import { BUILD } from './common.js?v=6';
+import { PoseTracker, L, mid, vis, settings, drawCamera, drawSkeleton, Calibrator, HandsFree, fitCanvas, keepAwake, statsText, audio, BeatClock, perfToAudio, median } from './common.js?v=6';
 
 const $ = (id) => document.getElementById(id);
 $('startStatus').textContent = BUILD;

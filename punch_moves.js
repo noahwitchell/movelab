@@ -1,7 +1,7 @@
 // Fist tracking for the target-punch game.
 // For each hand: where the fist is on screen, how "far out" it is (0 = at your chin, 1 = full punch),
 // and a punch event at the moment a fast punch reaches full extension.
-import { L, mid, vis, settings, dist2, dist3, sub3 } from './common.js?v=5';
+import { L, mid, vis, settings, dist2, dist3, sub3 } from './common.js?v=6';
 
 const HAND = [
   { sh: L.LSH, el: L.LEL, wr: L.LWR, pk: 17, ix: 19 }, // your left hand

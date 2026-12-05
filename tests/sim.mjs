@@ -169,36 +169,52 @@ for (const [name, fn] of Object.entries(fscen)) {
   console.log(`  ${name.padEnd(38)} → ${desc.join('; ') || '(nothing)'}   [peak reach L ${maxR[0].toFixed(2)} R ${maxR[1].toFixed(2)}]`);
 }
 
-// ---------------- shape match ----------------
-console.log('\n=== Shape match: each shape posed with noise vs every shape (✓ = would score) ===');
+// ---------------- shape match (desk) ----------------
+console.log('\n=== Shape match (desk): each shape posed with noise vs every shape ===');
 const { SHAPES, ShapeMatcher, mirror } = await import('../shape_moves.js');
-function shapeFrame(sm, s, jit = 4, base) {
-  // build a body from the shape's angles (like the ghost), add angle noise, project to landmarks
-  const lm = Array.from({ length: 33 }, () => ({ x: 0.66, y: 0.5, v: 1 }));
-  const SW = 0.18, c = { x: 0.66, y: s.low ? 0.35 + 0.8 * SW : 0.35 };
-  const t = s.tilt || 0, n = () => (Math.random() * 2 - 1) * jit;
-  const al = (o, a, len) => ({ x: o.x + Math.cos(a * Math.PI / 180) * len * SW, y: o.y - Math.sin(a * Math.PI / 180) * len * SW, v: 1 });
-  const sh = { L: al(c, 180 + t + n(), 0.5), R: al(c, t + n(), 0.5) };
-  lm[11] = sh.L; lm[12] = sh.R; lm[0] = al(c, 90 + t, 0.75);
-  for (const [side, e, w] of [['L', 13, 15], ['R', 14, 16]]) { lm[e] = al(sh[side], s[side][0] + n(), 0.9); lm[w] = al(lm[e], s[side][1] + n(), 0.8); }
-  return { t: 0, lm, fps: 30, aspect: 1.33 };
-}
-const sm = new ShapeMatcher();
-const rest = { L: [-95, -92], R: [-85, -88] };
-sm.setBase(Array.from({ length: 10 }, () => shapeFrame(null, rest, 1)));
-let bad = 0;
-for (const pose of SHAPES) {
-  const hits = [];
-  for (const target of SHAPES) {
-    let okN = 0; for (let i = 0; i < 20; i++) { sm.p = null; if (sm.match(shapeFrame(sm, pose, 6), target).ok) okN++; }
-    if (okN >= 10) hits.push(target.id);
+const ALL = [...SHAPES, ...SHAPES.filter((s) => s.flip).map(mirror)];
+const SWd = 0.3, AS = 1.33, C0 = { x: 0.665, y: 0.78 };
+// head+shoulders+hands seen from 1.5 ft; pose = shape (hands at targets, head/shoulder moves applied)
+function deskFrame(s, jit = 0.08) {
+  const lm = Array.from({ length: 33 }, () => ({ x: C0.x, y: 1.3, v: 0.1 }));
+  const n = () => (Math.random() * 2 - 1) * jit * SWd;
+  const lean = ((s.lean || 0) * Math.PI) / 180, tilt = ((s.tilt || 0) * Math.PI) / 180, shrug = s.shrug ? 0.1 * SWd : 0;
+  const P = (x, y) => ({ x, y, v: 1 });
+  lm[11] = P(C0.x - 0.5 * SWd * Math.cos(lean), C0.y + 0.5 * SWd * Math.sin(lean) - shrug);
+  lm[12] = P(C0.x + 0.5 * SWd * Math.cos(lean), C0.y - 0.5 * SWd * Math.sin(lean) - shrug);
+  const hx = C0.x - Math.sin(lean) * 0.75 * SWd, hy = C0.y - 0.75 * SWd, turn = (s.turn || 0) * 0.45 * SWd;
+  lm[0] = P(hx + turn, hy);
+  const e = 0.12 * SWd; lm[2] = P(hx - e * Math.cos(tilt) + turn * 0.6, hy - 0.08 * SWd + e * Math.sin(tilt)); lm[5] = P(hx + e * Math.cos(tilt) + turn * 0.6, hy - 0.08 * SWd - e * Math.sin(tilt));
+  lm[7] = P(hx - 0.22 * SWd, hy); lm[8] = P(hx + 0.22 * SWd, hy);
+  const rest = { L: [-0.55, -0.6], R: [0.55, -0.6] }; // hands resting low = out of the picture
+  for (const [side, w] of [['L', 15], ['R', 16]]) {
+    const h = s[side] || rest[side];
+    lm[w] = P(C0.x + h[0] * SWd + n(), C0.y - h[1] * SWd + n());
+    if (!s[side]) lm[w].v = 0.2;
   }
-  const extra = { tri: ['rocket'], lowY: ['Y'], lowT: ['T'] }; // a squat Y is still a Y, etc.
-  const fine = hits.includes(pose.id) && hits.every((h) => h === pose.id || (extra[pose.id] || []).includes(h));
-  if (!fine) bad++;
-  console.log(`${fine ? 'ok ' : 'XX '} posing ${pose.id.padEnd(8)} -> matches: ${hits.join(', ') || 'nothing'}`);
+  lm[13] = P(lm[11].x - 0.2 * SWd, lm[11].y + 0.5 * SWd); lm[14] = P(lm[12].x + 0.2 * SWd, lm[12].y + 0.5 * SWd);
+  return { t: 0, lm, fps: 30, aspect: AS };
 }
-// mirrored shapes and resting pose
-for (const s of SHAPES.filter((x) => x.flip)) { sm.p = null; const r = sm.match(shapeFrame(sm, mirror(s), 4), mirror(s)); sm.p = null; const r2 = sm.match(shapeFrame(sm, s, 4), mirror(s)); console.log(`${r.ok && !r2.ok ? 'ok ' : 'XX '} mirrored ${s.id}: mirror pose ${r.ok}, original pose ${r2.ok}`); if (!(r.ok && !r2.ok)) bad++; }
-{ sm.p = null; const any = SHAPES.filter((s) => sm.match(shapeFrame(sm, rest, 4), s).ok).map((s) => s.id); console.log(`${any.length ? 'XX ' : 'ok '} arms resting matches: ${any.join(', ') || 'nothing'}`); if (any.length) bad++; }
-console.log(bad ? `SHAPE TESTS: ${bad} problem(s)` : 'SHAPE TESTS: all pass');
+const smd = new ShapeMatcher();
+const restPose = { L: null, R: null };
+smd.setBase(Array.from({ length: 10 }, () => deskFrame(restPose, 0.01)));
+let badD = 0;
+for (const pose of ALL) {
+  const hits = [];
+  for (const target of ALL) {
+    let okN = 0; for (let i = 0; i < 20; i++) { smd.p = null; if (smd.match(deskFrame(pose), target).ok) okN++; }
+    if (okN >= 10) hits.push(target);
+  }
+  // a pose may also satisfy a looser shape (e.g. both-hands pose covers a one-hand shape), but not a different one
+  const covers = (t) => t === pose || (['L', 'R'].every((k) => !t[k] || (pose[k] && Math.hypot(t[k][0] - pose[k][0], t[k][1] - pose[k][1]) < 0.45)) && !t.lean && !t.tilt && !t.turn && !t.shrug && !t.touch);
+  const fine = hits.includes(pose) && hits.every(covers);
+  if (!fine) badD++;
+  const nm = (s) => s.id + (s.mirrored ? "'" : '');
+  console.log(`${fine ? 'ok ' : 'XX '} posing ${nm(pose).padEnd(11)} -> matches: ${hits.map(nm).join(', ') || 'nothing'}`);
+}
+{ smd.p = null; const any = ALL.filter((s) => smd.match(deskFrame(restPose), s).ok).map((s) => s.id); console.log(`${any.length ? 'XX ' : 'ok '} hands down matches: ${any.join(', ') || 'nothing'}`); if (any.length) badD++; }
+// a hand outside the picture never counts, even at the right spot
+{ const s = SHAPES.find((x) => x.id === 'touchdown'); const f = deskFrame(s, 0); f.lm[16].y = -0.02; smd.p = null; const r = smd.match(f, s); console.log(`${!r.ok ? 'ok ' : 'XX '} hand out of the picture -> ok=${r.ok}, unseen=${r.unseen}`); if (r.ok) badD++; }
+// shapes that would put a hand off-screen are left out
+{ const fit = ALL.filter((s) => smd.fits(s, AS)).length; console.log(`fit in a 4:3 picture with shoulders at y=${C0.y}: ${fit} / ${ALL.length}`); }
+console.log(badD ? `SHAPE TESTS: ${badD} problem(s)` : 'SHAPE TESTS: all pass');

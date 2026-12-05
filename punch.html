@@ -6,7 +6,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <link rel="manifest" href="manifest.json">
 <title>MoveLab · Target punch</title>
-<link rel="stylesheet" href="style.css?v=5">
+<link rel="stylesheet" href="style.css?v=6">
 <style>
   .score { position: fixed; left: 10px; top: 84px; z-index: 5; font: 800 28px system-ui; text-shadow: 0 2px 6px #000; pointer-events: none; }
   .score small { display: block; font-size: 15px; font-weight: 700; color: #cde; }
@@ -16,7 +16,7 @@
 <body>
 <video id="cam" playsinline muted autoplay></video>
 <canvas id="game"></canvas>
-<a class="back" href="index.html?v=5">← MoveLab</a>
+<a class="back" href="index.html?v=6">← MoveLab</a>
 <div class="hud"><div class="stats" id="stats">—</div><div class="stats" id="dbgline"></div></div>
 <div class="score" id="score"></div>
 <div class="msg" id="msg"></div>
@@ -47,8 +47,8 @@
 </div>
 
 <script type="module">
-import { BUILD, PoseTracker, L, mid, vis, settings, drawCamera, drawSkeleton, averageFrames, HandsFree, fitCanvas, keepAwake, statsText, audio, BeatClock, perfToAudio, median } from './common.js?v=5';
-import { FistTracker } from './punch_moves.js?v=5';
+import { BUILD, PoseTracker, L, mid, vis, settings, drawCamera, drawSkeleton, averageFrames, HandsFree, fitCanvas, keepAwake, statsText, audio, BeatClock, perfToAudio, median } from './common.js?v=6';
+import { FistTracker } from './punch_moves.js?v=6';
 
 const $ = (id) => document.getElementById(id);
 $('startStatus').textContent = BUILD;
